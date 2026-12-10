@@ -1,4 +1,5 @@
 """Public wrapper profile selection uses external files without model presets."""
+import valet_test_env  # isolates config and state; keep first
 import contextlib
 import importlib.util
 import io

@@ -1,3 +1,4 @@
+import valet_test_env  # isolates config and state; keep first
 import gc,json,threading,unittest
 from unittest.mock import patch,Mock
 import http.client

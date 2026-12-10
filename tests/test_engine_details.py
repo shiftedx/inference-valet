@@ -1,3 +1,4 @@
+import valet_test_env  # isolates config and state; keep first
 import unittest
 
 from ai_engine_details import build_engine_details, parse_startup_facts

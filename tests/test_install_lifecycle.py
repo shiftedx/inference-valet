@@ -1,4 +1,5 @@
 """Exercise installer boundaries in staged checkouts, never real shell/task locations."""
+import valet_test_env  # isolates config and state; keep first
 import ctypes
 import os
 import pathlib

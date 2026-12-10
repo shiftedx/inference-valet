@@ -1,4 +1,5 @@
 """Native menu checks for hosted Windows CI; do not run on a gaming desktop."""
+import valet_test_env  # isolates config and state; keep first
 import pathlib
 import sys
 import tkinter as tk

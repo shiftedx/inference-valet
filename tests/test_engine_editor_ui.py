@@ -1,4 +1,5 @@
 """Memory edits validate and stage profile files, without touching a backend."""
+import valet_test_env  # isolates config and state; keep first
 import json
 import pathlib
 import sys

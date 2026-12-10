@@ -1,4 +1,5 @@
 """Profile-only edits: backend launch settings remain untouched until next load."""
+import valet_test_env  # isolates config and state; keep first
 import copy
 import json
 import pathlib

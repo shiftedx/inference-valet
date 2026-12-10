@@ -1,3 +1,4 @@
+import valet_test_env  # isolates config and state; keep first
 import importlib.util,pathlib,sys,tkinter as tk,unittest
 from unittest.mock import patch
 ROOT=pathlib.Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT))

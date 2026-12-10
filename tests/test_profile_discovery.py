@@ -1,4 +1,5 @@
 """Discovery uses real external JSON, never fabricated model presets."""
+import valet_test_env  # isolates config and state; keep first
 import json,pathlib,sys,tempfile,unittest
 from unittest.mock import patch
 sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[1]))

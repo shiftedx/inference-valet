@@ -1,3 +1,4 @@
+import valet_test_env  # isolates config and state; keep first
 import importlib.util,pathlib,tempfile,unittest
 from unittest.mock import Mock,patch
 

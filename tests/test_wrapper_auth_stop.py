@@ -1,4 +1,5 @@
 """Authenticated wrapper requests and fail-closed graceful shutdown."""
+import valet_test_env  # isolates config and state; keep first
 import contextlib,importlib.util,io,json,pathlib,tempfile,unittest
 from unittest.mock import MagicMock,patch
 ROOT=pathlib.Path(__file__).resolve().parents[1]

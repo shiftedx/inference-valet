@@ -1,4 +1,5 @@
 """The public assets and Windows renderers share the approved folded-V identity."""
+import valet_test_env  # isolates config and state; keep first
 import hashlib
 from pathlib import Path
 import tempfile

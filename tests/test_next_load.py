@@ -1,3 +1,4 @@
+import valet_test_env  # isolates config and state; keep first
 import copy
 import json
 from pathlib import Path

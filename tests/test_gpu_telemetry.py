@@ -1,3 +1,4 @@
+import valet_test_env  # isolates config and state; keep first
 import pathlib,sys,ctypes,unittest,tkinter as tk
 from types import SimpleNamespace
 from unittest.mock import Mock,patch

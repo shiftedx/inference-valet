@@ -1,4 +1,5 @@
 """Keep status punctuation readable and the complete label inside its row."""
+import valet_test_env  # isolates config and state; keep first
 import ast
 import importlib.util
 import pathlib

@@ -1,3 +1,4 @@
+import valet_test_env  # isolates config and state; keep first
 import importlib.util,json,os,pathlib,subprocess,sys,tempfile,unittest
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))

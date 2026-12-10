@@ -1,3 +1,4 @@
+import valet_test_env  # isolates config and state; keep first
 import sys
 import importlib.util, json, pathlib, sys, tempfile, unittest
 from unittest.mock import patch
