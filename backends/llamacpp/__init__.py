@@ -30,10 +30,6 @@ class LlamaCpp(Backend):
     TOOL_CALLING = True
     performance_observer = staticmethod(observe)
 
-    def validate(self, entry):
-        args = entry.get('args', [])
-        if not isinstance(args, list) or any(not isinstance(a, str) or a.partition('=')[0] in RESERVED for a in args):
-            raise ValueError('llama.cpp args must not override model, listener, context, slots or authentication')
 
     def label(self, entry, context, slots):
         return shared_pool_label(entry, context, slots)

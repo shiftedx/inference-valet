@@ -13,11 +13,11 @@ from pathlib import Path
 import urllib.error
 
 from backends._frontend import Frontend
-from backends.base import HOST, PORT, Launch, local_request, write_runtime
+from backends.base import HOST, PORT, Launch, local_request, owns_listener, write_runtime
 
 CONTEXT_RESERVE = 8
 DEFAULT_OUTPUT_TOKENS = 32768
-UNLOAD_TIMEOUT = 20
+UNLOAD_TIMEOUT = 5
 LAUNCHER = Path(__file__).with_name('_basalt_launcher.py')
 # Servers started by earlier Valet versions run this script path; they stay recognized.
 LEGACY_LAUNCHER = Path(__file__).resolve().parents[1] / 'ai_basalt.py'
@@ -33,6 +33,8 @@ ENGINE_OPTIONS = {
 }
 
 
+# Frontend: Basalt is served by its Python interpreter (Valet records that real exe);
+# the runtime config fingerprint is added to the ownership record.
 class Basalt(Frontend):
     NAME = "basalt"
     LABEL = "Basalt"
@@ -118,10 +120,12 @@ class Basalt(Frontend):
     def stop(self, process, record):
         # Unload first so the engine releases GPU memory itself; Basalt answers "busy"
         # while a request runs, and a stuck or busy server falls back to terminate.
-        try:
-            local_request("/unload", {}, timeout=UNLOAD_TIMEOUT)
-        except (OSError, ValueError, urllib.error.URLError):
-            pass
+        # Only when this verified process holds the listener: never ask another app to unload.
+        if owns_listener(process):
+            try:
+                local_request("/unload", {}, timeout=UNLOAD_TIMEOUT)
+            except (OSError, ValueError, urllib.error.URLError):
+                pass
         if process.is_running() and self.matching_record(record, process.cmdline()):
             super().stop(process, record)
 

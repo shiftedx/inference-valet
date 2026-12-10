@@ -8,8 +8,9 @@ over plugins of the same name. Problems never stop Valet: they are listed in ISS
 import importlib
 import importlib.util
 import pathlib
+import sys
 
-from backends.base import Backend, check
+from backends.base import check
 
 ROOT = pathlib.Path(__file__).resolve().parent
 ISSUES = []
@@ -52,7 +53,9 @@ def _add(found, name, load, origin):
             ISSUES.append(f'{origin}: engine {backend.NAME!r} is already provided; plugin ignored')
             return
         found[backend.NAME] = backend
-    except Exception as exc:  # A broken plugin must not stop discovery of the others.
+    except KeyboardInterrupt:
+        raise  # The user's Ctrl+C still stops Valet.
+    except BaseException as exc:  # Even SystemExit: a broken plugin must not stop Valet or the others.
         ISSUES.append(f'{origin}: {type(exc).__name__}: {exc}')
 
 
@@ -73,9 +76,18 @@ def load(config=None, reload=False):
             continue
         for name, path in _candidates(directory):
             def plugin(name=name, path=path):
-                spec = importlib.util.spec_from_file_location('valet_backend_' + name, path)
+                # Registered before running, so a package plugin can import its own submodules
+                # (``from . import helper`` or ``valet_backend_<name>.helper``).
+                module_name = 'valet_backend_' + name
+                package = [str(path.parent)] if path.name == '__init__.py' else None
+                spec = importlib.util.spec_from_file_location(module_name, path, submodule_search_locations=package)
                 module = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(module)
+                sys.modules[module_name] = module
+                try:
+                    spec.loader.exec_module(module)
+                except BaseException:
+                    sys.modules.pop(module_name, None)
+                    raise
                 return module
             _add(found, name, plugin, path.name if path.name != '__init__.py' else name)
     _LOADED = found
@@ -87,8 +99,11 @@ def get(name):
 
 
 def resolve(name):
-    """The named backend, or contract defaults for an unknown engine."""
-    return get(name) or Backend()
+    """The named backend; profiles with unknown engines were already skipped at discovery."""
+    backend = get(name)
+    if backend is None:
+        raise ValueError(f'Unknown engine {name!r}')
+    return backend
 
 
 def for_record(record):

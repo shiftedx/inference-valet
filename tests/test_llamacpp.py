@@ -158,6 +158,7 @@ class LlamaCppTests(unittest.TestCase):
         child.returncode = 0
         process = Mock()
         process.create_time.return_value = 456
+        process.exe.return_value = 'llama-server.exe'
         process.cmdline.return_value = ['llama-server.exe']
         seen = {}
         def start(command, **kwargs):

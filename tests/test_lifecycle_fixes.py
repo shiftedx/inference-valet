@@ -32,16 +32,24 @@ class Fixture(unittest.TestCase):
 
 
 class StopStampTests(Fixture):
-    def write(self, value):
-        (self.root / ai_idle.STOP_STAMP).write_text(json.dumps(value) if not isinstance(value, str) else value)
+    def write(self, stamp, boot=None):
+        (self.root / ai_idle.STOP_STAMP).write_text(str(stamp))
+        if boot is not None:
+            (self.root / ai_idle.STOP_BOOT).write_text(str(boot))
 
     def test_stamp_from_previous_boot_never_cancels_or_delays(self):
-        self.write(dict(boot=psutil.boot_time() - 3600, monotonic_ns=1))
+        self.write(1, psutil.boot_time() - 3600)
         self.assertEqual(ai_idle.last_stop_ns(self.root), 0)
-        self.write(str(time.monotonic_ns() + 10**15))  # Pre-upgrade format written before a reboot.
+        (self.root / ai_idle.STOP_BOOT).unlink()
+        self.write(time.monotonic_ns() + 10**15)  # Pre-upgrade stamp written before a reboot.
         self.assertEqual(ai_idle.last_stop_ns(self.root), 0)
         self.write('not a stamp')
         self.assertEqual(ai_idle.last_stop_ns(self.root), 0)
+
+    def test_previous_versions_can_still_read_the_stamp(self):
+        ai_idle.record_stop(self.root)
+        legacy = int((self.root / ai_idle.STOP_STAMP).read_text())  # Exactly what older wrappers do.
+        self.assertEqual(legacy, ai_idle.last_stop_ns(self.root))
 
     def test_stop_in_this_boot_cancels_later_starts_only(self):
         started = time.monotonic_ns()
@@ -54,6 +62,7 @@ class StopStampTests(Fixture):
         for name in ('ai-launcher.py', 'ai_ninfer.py', 'ai_idle.py'):
             source = (ROOT / name).read_text(encoding='utf-8')
             self.assertNotIn("'last-stop.txt'", source.replace("STOP_STAMP='last-stop.txt'", ''), name)
+            self.assertNotIn("last-stop-boot", source.replace("STOP_BOOT='last-stop-boot.txt'", ''), name)
 
 
 class DeferredLoadTests(Fixture):
@@ -102,6 +111,19 @@ class DeferredLoadTests(Fixture):
         self.assertFalse(due)
         self.assertIn('retry in', reason)
         self.assertTrue(policy.decide(10061, 99999, [], False, True, 'g', 0)[0])
+
+
+class IssueRepeatTests(Fixture):
+    def test_deferred_retries_record_one_issue_per_cause(self):
+        import ai_demand
+        import ai_issues
+        with patch.object(ai_demand, 'STATE_DIR', self.root), patch.object(ai_issues, 'STATE_DIR', self.root):
+            for utilization in (90, 91, 92):  # Each retry is a fresh wrapper with a fresh Guard.
+                guard = ai_demand.Guard(detector=Mock(), gpu=Mock())
+                guard.blocked('gpu_busy', f'GPU workload busy: {utilization}% utilization')
+            self.assertEqual(len(list((self.root / 'issues').glob('*.json'))), 1)
+            ai_demand.Guard(detector=Mock(), gpu=Mock()).blocked('ram_headroom', 'Available RAM: 1 GiB')
+            self.assertEqual(len(list((self.root / 'issues').glob('*.json'))), 2)
 
 
 class RouterLockTests(unittest.TestCase):
@@ -159,6 +181,7 @@ class MemoryGuardTests(Fixture):
         process = Mock()
         process.create_time.return_value = 1.0
         process.cmdline.return_value = [str(exe)]
+        process.exe.return_value = str(exe)
         process.children.return_value = []
         with patch.object(ai_ninfer, 'CONFIG', {'profiles': {'g': entry}}), patch.object(ai_ninfer, 'STATE_DIR', self.root), \
              patch.object(ai_ninfer, 'OWNER', self.root / 'owner.json'), patch.object(ai_ninfer, 'owned_process', return_value=None), \
@@ -192,12 +215,49 @@ class GracefulStopTests(Fixture):
         runtime.write_text('{}')
         return dict(backend='basalt', command=command, runtime_config=str(runtime), runtime_sha256=file_digest(runtime))
 
-    def process(self, command):
+    def process(self, command, listening=True):
         process = Mock()
         process.is_running.return_value = True
         process.cmdline.return_value = command
         process.children.return_value = []
+        process.exe.return_value = command[0]
+        process.create_time.return_value = 1.0
+        process.net_connections.return_value = [Mock(status=psutil.CONN_LISTEN, laddr=Mock(ip='127.0.0.1', port=8080))] if listening else []
         return process
+
+    def test_unload_is_never_sent_when_another_process_holds_the_port(self):
+        from backends import basalt
+        command = ['python.exe', 'launcher.py']
+        process = self.process(command, listening=False)  # A foreign app owns port 8080.
+        with patch.object(basalt, 'local_request') as request:
+            basalt.backend.stop(process, self.record(command))
+        request.assert_not_called()
+        process.terminate.assert_called_once()
+
+    def test_wrapper_leaves_the_graceful_stop_to_valet_after_a_stop(self):
+        exe, artifact = self.root / 'basalt.exe', self.root / 'model.basalt'
+        python = self.root / 'python.exe'
+        for path in (exe, artifact, python):
+            path.write_bytes(b'fixture')
+        (self.root / 'serve').mkdir()
+        (self.root / 'serve' / 'server.py').write_text('')
+        entry = dict(engine='basalt', label='B', exe=str(exe), artifact=str(artifact), model='m', context=4096,
+                     slots=1, auth=True, server_python=str(python))
+        guard = Mock(game_since=None, options=dict(poll_seconds=1, grace_seconds=5, guard_min_ram_gib=0,
+                     guard_min_commit_gib=0, guard_stop_commit_gib=0, guard_low_seconds=3))
+        guard.load_reason.return_value = None
+        child = Mock(pid=1)
+        child.poll.side_effect = [None, None, 0, 0, 0]
+        stopped = []
+        with patch.object(ai_ninfer, 'CONFIG', {'profiles': {'b': entry}, 'api_key': 'fixture'}),              patch.object(ai_ninfer, 'STATE_DIR', self.root), patch.object(ai_ninfer, 'OWNER', self.root / 'owner.json'),              patch.object(ai_ninfer, 'owned_process', return_value=None), patch.object(ai_ninfer, 'verify_assets'),              patch.dict(ai_ninfer.os.environ, VALET_NINFER_STARTED='1'), patch('ai_demand.Guard', return_value=guard),              patch('ai_telemetry.host_hardware', return_value={'ram_free_gib': 64, 'commit_free_gib': 64}),              patch.object(ai_ninfer, 'last_stop_ns', side_effect=[0] + [2] * 9),              patch.object(ai_ninfer.subprocess, 'Popen', return_value=child),              patch.object(ai_ninfer.psutil, 'Process', return_value=self.process(['python.exe'])),              patch('backends.basalt.Basalt.stop', side_effect=lambda *a: stopped.append(a)),              patch.object(ai_ninfer, 'terminate_tree', side_effect=stopped.append):
+            self.assertEqual(ai_ninfer.run('b'), 0)
+        child.wait.assert_any_call(timeout=ai_ninfer.STOP_HANDOFF_SECONDS)
+        self.assertEqual(stopped, [])  # The child exited during the handoff: no second stop at all.
+
+    def test_unload_timeout_keeps_stop_all_within_its_wait(self):
+        from backends import basalt
+        self.assertLessEqual(basalt.UNLOAD_TIMEOUT, 5)
+        self.assertLess(basalt.UNLOAD_TIMEOUT + ai_ninfer.STOP_HANDOFF_SECONDS, 30)
 
     def test_basalt_unloads_before_a_verified_terminate(self):
         from backends import basalt
@@ -249,6 +309,23 @@ class HermeticTests(unittest.TestCase):
                              text=True, timeout=60, check=True).stdout.splitlines()
         self.assertEqual(out[1], 'True', out)
         self.assertIn('valet-tests-', out[0])
+
+    def test_a_config_pointing_at_live_state_is_refused(self):
+        import os
+        import subprocess
+        import sys
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory(dir=ROOT) as live:
+            (pathlib.Path(live) / 'idle-settings.json').write_text('{}')  # A non-temp folder used by Valet.
+            config = pathlib.Path(directory) / 'config.json'
+            config.write_text(json.dumps({'state_dir': live}))
+            # The checkout itself may sit in the temp folder; give the child a separate one.
+            scratch = pathlib.Path(directory) / 'tmp'
+            scratch.mkdir()
+            env = {**os.environ, 'AI_PROFILES_CONFIG': str(config), 'TMP': str(scratch), 'TEMP': str(scratch)}
+            result = subprocess.run([sys.executable, '-c', 'import valet_test_env'], cwd=ROOT / 'tests',
+                                    env=env, capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('not a live Valet state folder', result.stderr)
 
 
 class ValidationMessageTests(unittest.TestCase):

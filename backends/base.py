@@ -16,7 +16,8 @@ Optional (defaults in brackets)
     ARTIFACT_SUFFIXES         accepted model file suffixes [any]
     RESERVED_ARGS             extra ``args`` flags a profile may not override [none];
                               Valet always reserves --host --port --max-context
-                              --max-concurrency --model-id --config
+                              --max-concurrency --model-id --config (checked once
+                              by check_args(), before validate())
     AUTH                      'required' | 'optional' | 'unsupported' ['optional']
     CONTEXT_RESERVE           tokens the engine keeps out of the context [0]
     RESPONSES                 forwards POST /v1/responses [False]
@@ -29,7 +30,12 @@ Optional (defaults in brackets)
     credentials(profile, secret, state_dir) -> Launch   pass the Valet API token
                               without putting it in argv [refuse]
     launch(profile, state_dir, secret) -> Launch        [command() + credentials()]
-    record(profile, process, launch)       extra ownership-record fields [{}]
+    record(profile, process, launch)       extra ownership-record fields [{}]. Valet
+                                           already records the started process's real
+                                           ``exe`` (e.g. python.exe when command[0] is an
+                                           interpreter or launcher), ``engine_exe``
+                                           (the profile's exe), pid, creation time and
+                                           command line; ownership compares those.
     matching_record(record, cmdline)       live process still matches its record
                                            [exact recorded command line]
     matching_profile(record, profile, cmdline)   running launch serves ``profile``
@@ -37,12 +43,18 @@ Optional (defaults in brackets)
     ready(profile, fetch)     startup readiness after /v1/models lists the model [True]
     serving(profile, fetch)   resident-model check for discovery [ready()]
     stop(process, record)     graceful-first stop of a verified owned process
-                              [terminate the process tree]
+                              [terminate the process tree]. Only send a graceful
+                              request when owns_listener(process); re-check
+                              matching_record() before terminating.
     telemetry(fetch, sample) -> (metrics, status)   [/metrics and /v1/status]
     metadata(key, profile, store, ceiling)   model-discovery overrides [independent slots]
     serving_python(profile)   (python, PYTHONPATH) for schema-validator probes
     prepare_request(profile, path, payload)   adjust a request body in place [no-op]
     performance_observer      callable(started) -> request observer, or None
+    EXTERNAL                  Strata only: an external deployment owns the profiles,
+                              processes and a lazy listener that warms on request.
+                              Core modules keep Strata-specific paths for it
+                              (ai_profiles, ai-launcher, ai_next_load, ai_demand).
 
 Valet itself keeps: listener ownership verification, game/resource admission,
 the memory guard, recovery limits, provider auth and request queueing.
@@ -59,6 +71,8 @@ import psutil
 
 HOST = '127.0.0.1'
 PORT = 8080
+# Valet always owns the listener, context and slot settings of every engine.
+CORE_RESERVED_ARGS = frozenset({'--host', '--port', '--max-context', '--max-concurrency', '--model-id', '--config'})
 
 
 @dataclass
@@ -131,6 +145,15 @@ def local_request(path, body=None, timeout=3):
         return json.load(response)
 
 
+def owns_listener(process, port=PORT):
+    """True when ``process`` itself holds Valet's loopback listener (never another app on the port)."""
+    try:
+        return any(c.status == psutil.CONN_LISTEN and c.laddr.port == port and c.laddr.ip in (HOST, '0.0.0.0')
+                   for c in process.net_connections(kind='tcp'))
+    except (OSError, psutil.Error):
+        return False
+
+
 def terminate_tree(process):
     try:
         for child in reversed(process.children(recursive=True)):
@@ -162,10 +185,9 @@ class Backend:
     TOOL_CALLING = None
     STRICT_TOOL_SCHEMA = None
     ANTHROPIC_OUTPUT_FORMAT = None
-    # An external deployment owns the profiles and processes (see backends/strata).
+    # Strata only: an external deployment owns profiles and processes, and its listener
+    # may stay up unloaded, warm on request and be recovered (see backends/strata).
     EXTERNAL = False
-    # The listener may stay up unloaded, warm on request and be recovered when it disappears.
-    ON_DEMAND = False
     performance_observer = None
 
     @property
@@ -173,11 +195,14 @@ class Backend:
         return self.LABEL or self.NAME
 
     # Profile
-    def validate(self, entry):
+    def check_args(self, entry):
+        """The one reserved-flag check (Valet's and RESERVED_ARGS); not meant to be overridden."""
         args = entry.get('args', [])
-        if not isinstance(args, list) or any(not isinstance(a, str) or a.partition('=')[0] in self.RESERVED_ARGS
-                                             for a in args):
-            raise ValueError(f'{self.label_text} args must not override the listener, model, context or slots')
+        reserved = CORE_RESERVED_ARGS | self.RESERVED_ARGS
+        if not isinstance(args, list) or any(not isinstance(a, str) or a.partition('=')[0] in reserved for a in args):
+            raise ValueError(f'{self.label_text} args must not override the model, listener, context, slots or authentication')
+
+    def validate(self, entry):
         if self.AUTH == 'required' and entry.get('auth') is not True:
             raise ValueError(f'{self.label_text} requires auth: true and a Valet API token')
         if self.AUTH == 'unsupported' and entry.get('auth'):

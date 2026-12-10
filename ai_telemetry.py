@@ -7,7 +7,7 @@ import backends
 from ai_gpu import GpuTelemetry,ActivePowerAverage,commit_memory,nvidia_smi
 
 GIB=2**30
-from backends.base import number,ratio
+from backends.base import number,owns_listener,ratio
 def fmt(value,suffix='',digits=1):
  return f'{value:,.{digits}f}{suffix}' if number(value) is not None else '—'
 
@@ -46,9 +46,7 @@ def strata_listener(processes):
  """Return the verified server that actually owns the local API listener."""
  for process,kind in processes:
   if kind not in ('strata-server','ninfer-server'):continue
-  try:
-   if any(c.status==psutil.CONN_LISTEN and c.laddr.port==8080 and c.laddr.ip in ('127.0.0.1','0.0.0.0') for c in process.net_connections(kind='tcp')):return process
-  except (OSError,psutil.Error):continue
+  if owns_listener(process):return process
  return None
 
 class Collector:
@@ -59,12 +57,17 @@ class Collector:
   self.gpu_reading={};self.gpu_checked=float('-inf')
   self.runtime_details=RuntimeDetailsReader(STRATA_ROOT)
   self.backend_state={}  # Per-backend sampling state, such as counter baselines.
- @staticmethod
- def engine_backend(listener):
-  """Backend of the verified Valet-owned listener, from its ownership record."""
-  from ai_ninfer import owned_process
-  owner=owned_process()
-  return backends.for_record(owner[1]) if owner and owner[0]==listener else None
+  self.engine_owner=(None,None)
+ def engine_backend(self,listener):
+  """Backend of the verified Valet-owned listener; its ownership record is read once per listener."""
+  key=(listener.pid,listener.create_time())
+  if self.engine_owner[0]!=key:
+   from ai_ninfer import owned_process
+   owner=owned_process()
+   engine=backends.for_record(owner[1]) if owner and owner[0]==listener else None
+   if engine is None:return None
+   self.engine_owner=(key,engine)
+  return self.engine_owner[1]
  def collect(self):return self._collect(True)
  def summary(self):return self._collect(False)
  def _collect(self,detailed):

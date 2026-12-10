@@ -27,5 +27,9 @@ if not os.environ.get('AI_PROFILES_CONFIG'):
 import ai_config  # noqa: E402  (resolved after the environment is fixed)
 
 _default = pathlib.Path(os.environ.get('LOCALAPPDATA', str(pathlib.Path.home() / 'AppData/Local'))) / 'AIProfiles'
-if ai_config.STATE_DIR == _default.resolve() or ai_config.CONFIG_PATH == (ROOT / 'config.json').resolve():
-    raise RuntimeError('Tests need an isolated AI_PROFILES_CONFIG with its own state_dir.')
+# Files only a real Valet installation leaves in its state folder.
+RUNTIME_FILES = ('control.lock', 'idle-settings.json', 'ninfer-owner.json', 'last-issue.json', 'profile-names.json')
+_temp = pathlib.Path(tempfile.gettempdir()).resolve()
+_live = _temp not in ai_config.STATE_DIR.parents and any((ai_config.STATE_DIR / name).exists() for name in RUNTIME_FILES)
+if (ai_config.STATE_DIR == _default.resolve() or ai_config.CONFIG_PATH == (ROOT / 'config.json').resolve() or _live):
+    raise RuntimeError('Tests need an isolated AI_PROFILES_CONFIG whose state_dir is not a live Valet state folder.')

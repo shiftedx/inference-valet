@@ -25,6 +25,9 @@ class Example(Backend):
     RESERVED_ARGS = frozenset({'--ctx-size', '--parallel', '--api-key'})   # flags Valet controls
     RESPONSES = False                      # set True if POST /v1/responses works natively
 
+    # Ownership: Valet records the started process's real exe and exact command line. If
+    # command[0] is an interpreter or launcher (python.exe ...), that process is the one
+    # recorded and stopped, so it must be the process that holds the listener.
     def command(self, profile):            # required: serve the profile on HOST:PORT
         return [str(profile['exe']), '--model', str(profile['artifact']),
                 '--host', HOST, '--port', str(PORT),

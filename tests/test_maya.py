@@ -49,7 +49,7 @@ class MayaTests(unittest.TestCase):
         entry={**self.settings,'slots':1,'args':[]}
         ai_maya.validate(entry)
         for args in [['--ctx','1'],['--model=other'],['-m','other'],['--serve'],['--rpc','host']]:
-            with self.subTest(args=args),self.assertRaises(ValueError):ai_maya.validate({**entry,'args':args})
+            with self.subTest(args=args),self.assertRaises(ValueError):ai_maya.check_args({**entry,'args':args})
         with self.assertRaises(ValueError):ai_maya.validate({**entry,'slots':2})
         for name in ('STRATA_API_KEY','MAYA_API_KEY'):
             with self.assertRaises(ValueError):ai_maya.validate({**entry,'env':{name:'secret'}})

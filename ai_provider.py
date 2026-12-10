@@ -57,7 +57,7 @@ def alias_response(payload, profile_id):
     return payload
 
 
-def make_server(key, profiles, active_profile, port=PORT, backend_port=BACKEND_PORT, lan=None, lan_clients=None, router=None, loaded_profile=None, diagnostics=record_issue, performance=None, telemetry=None):
+def make_server(key, profiles, active_profile, port=PORT, backend_port=BACKEND_PORT, lan=None, lan_clients=None, router=None, loaded_profile=None, diagnostics=record_issue, telemetry=None):
     """Bind loopback or a specific LAN address and restrict LAN peers to its subnet."""
     if not key:
         raise ValueError("Set the Valet API token before starting the provider endpoint.")
@@ -291,7 +291,7 @@ def make_server(key, profiles, active_profile, port=PORT, backend_port=BACKEND_P
                     payload["model"] = profile["model"]
                     backend.prepare_request(profile, path, payload)
                     observer = None
-                    observe = backend.performance_observer and (performance or backend.performance_observer)
+                    observe = backend.performance_observer
                     if observe and path != COUNT_TOKENS:
                         try:
                             observer = observe(admitted)

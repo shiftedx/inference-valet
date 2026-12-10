@@ -22,6 +22,7 @@ DEFAULTS = dict(poll_seconds=1, grace_seconds=5, cooldown_seconds=30,
                 # either floor, or at once below guard_stop_commit_gib of commit headroom.
                 guard_min_ram_gib=4, guard_min_commit_gib=2, guard_stop_commit_gib=1, guard_low_seconds=3)
 
+REPEAT_ISSUE_SECONDS = 600
 OPTIONAL_HEADROOM = {'max_vram_used_mib','min_free_vram_mib','min_ram_gib','min_commit_gib'}
 
 
@@ -50,6 +51,15 @@ class Guard:
 
     def blocked(self, code, message):
         with self.lock:
+            if self.load_issue is None:
+                # A deferred load retries in a fresh wrapper; don't repeat its recent issue.
+                try:
+                    last = json.loads((STATE_DIR / 'last-issue.json').read_text(encoding='utf-8'))
+                    if last.get('code') == code and 0 <= time.time() - last.get('checked_at', 0) < REPEAT_ISSUE_SECONDS:
+                        self.load_issue = last
+                        return message
+                except (OSError, ValueError, TypeError, AttributeError):
+                    pass
             if not self.load_issue or self.load_issue['message'] != message:
                 self.load_issue = record_issue(code, message, resources=self.resource_snapshot)
         return message

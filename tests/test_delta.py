@@ -49,7 +49,7 @@ class DeltaTests(unittest.TestCase):
         entry={**self.settings,'slots':1,'args':[]}
         ai_delta.validate(entry)
         for args in [['--ctx','1'],['--model=other'],['-m','other'],['--serve'],['--rpc','host']]:
-            with self.subTest(args=args),self.assertRaises(ValueError):ai_delta.validate({**entry,'args':args})
+            with self.subTest(args=args),self.assertRaises(ValueError):ai_delta.check_args({**entry,'args':args})
         with self.assertRaises(ValueError):ai_delta.validate({**entry,'slots':2})
         with self.assertRaises(ValueError):ai_delta.validate({**entry,'env':{'STRATA_API_KEY':'secret'}})
 

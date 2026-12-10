@@ -11,22 +11,23 @@ def restore_minutes(value):
 # Stop/switch stamp shared by the dashboard, startup waits and the engine wrapper.
 # time.monotonic_ns() restarts at boot, so the stamp carries the boot time and a
 # stamp from an earlier boot reads as "no stop in this boot" rather than "the future".
-STOP_STAMP='last-stop.txt'
+# last-stop.txt keeps the plain monotonic_ns integer that earlier versions read; the boot
+# it belongs to is stored beside it, so a stamp from before a reboot is ignored.
+STOP_STAMP='last-stop.txt';STOP_BOOT='last-stop-boot.txt'
+def _replace(path,text):
+ tmp=path.with_suffix('.tmp');tmp.write_text(text);tmp.replace(path)
 def record_stop(state_dir):
  state_dir=pathlib.Path(state_dir);state_dir.mkdir(parents=True,exist_ok=True)
- stamp=state_dir/STOP_STAMP;tmp=stamp.with_suffix('.tmp')
- tmp.write_text(json.dumps(dict(boot=psutil.boot_time(),monotonic_ns=time.monotonic_ns())));tmp.replace(stamp)
+ _replace(state_dir/STOP_STAMP,str(time.monotonic_ns()));_replace(state_dir/STOP_BOOT,repr(psutil.boot_time()))
 def last_stop_ns(state_dir):
  """Monotonic time of the last Stop in this boot, or 0."""
- try:raw=(pathlib.Path(state_dir)/STOP_STAMP).read_text().strip()
- except OSError:return 0
+ state_dir=pathlib.Path(state_dir)
+ try:value=int((state_dir/STOP_STAMP).read_text().strip())
+ except (OSError,ValueError):return 0
  try:
-  data=json.loads(raw)
-  if isinstance(data,dict):
-   if abs(float(data['boot'])-psutil.boot_time())>30:return 0
-   value=int(data['monotonic_ns'])
-  else:value=int(data)  # Stamps written before boot tracking: plain monotonic_ns.
- except (ValueError,TypeError,KeyError):return 0
+  if abs(float((state_dir/STOP_BOOT).read_text())-psutil.boot_time())>30:return 0
+ except OSError:pass  # Written by an earlier version: only a value from this boot can be <= now.
+ except ValueError:return 0
  return value if 0<=value<=time.monotonic_ns() else 0
 
 class Settings:

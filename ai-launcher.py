@@ -216,7 +216,7 @@ def start_profile(key,report=lambda _:None,automatic_guard=None,automatic_cancel
    started=time.monotonic_ns()
    if not backend.EXTERNAL:env['VALET_NINFER_STARTED']=str(started)
    proc=subprocess.Popen(cfg['command'],cwd=cfg['cwd'],env=env,stdout=output,stderr=subprocess.STDOUT,creationflags=HIDDEN)
-  if backend.ON_DEMAND:
+  if backend.EXTERNAL:
    if not automatic_guard:IDLE_SETTINGS.update(last_profile=key)
    if CONFIG.get('on_demand',{}).get('enabled'):IDLE_SETTINGS.update(demand_armed=True)
  report('Loading '+cfg['label']+' ...')
@@ -237,7 +237,7 @@ def start_profile(key,report=lambda _:None,automatic_guard=None,automatic_cancel
   try:
    models=fetch('/v1/models')
    if cfg['model'] in [x['id'] for x in models.get('data',[])]:
-    if backend.ON_DEMAND:
+    if backend.EXTERNAL:
      status=fetch('/v1/status')
      if CONFIG.get('on_demand',{}).get('enabled') and not status.get('loaded'):
       if automatic_guard:
@@ -382,7 +382,7 @@ def diagnose():
  key=settings['last_profile'];profile=PROFILES.get(key)
  result['auto_load']=dict(enabled=settings['enabled'],profile=key,
     engine=profile['engine'] if profile else None,model=profile['model'] if profile else None,
-    mode='on demand' if profile and backends.resolve(profile['engine']).ON_DEMAND and CONFIG.get('on_demand',{}).get('enabled') else 'restore when idle',
+    mode='on demand' if profile and backends.resolve(profile['engine']).EXTERNAL and CONFIG.get('on_demand',{}).get('enabled') else 'restore when idle',
     armed=settings['demand_armed'])
  directory=PROFILE_STORE.root/'profiles'
  result['profile_catalog']=dict(backend_root=str(PROFILE_STORE.root),directory=str(directory),
@@ -895,7 +895,7 @@ class LauncherUI:
   elif 'API recovery' in reason:explanation=reason
   else:explanation=''
   remembered=PROFILES.get(IDLE_SETTINGS.read()['last_profile'])
-  if remembered and self.auto_enabled and (explanation or not backends.resolve(remembered['engine']).ON_DEMAND):
+  if remembered and self.auto_enabled and (explanation or not backends.resolve(remembered['engine']).EXTERNAL):
    target='Restore target: '+remembered['label']
    explanation=target+(' · '+explanation if explanation else '')
   self.auto_explanation.set(explanation)
@@ -1117,7 +1117,7 @@ class LauncherUI:
   owned=bool(live) or bool(servers());busy=owned or (bool(self.active) and not ignore_action)
   due,reason=self.idle_policy.decide(time.monotonic(),idle,games,busy,settings['enabled'],profile if profile in PROFILES else None,stop,settings.get('idle_minutes',20))
   recover=False
-  if demand and profile in PROFILES and backends.resolve(PROFILES[profile]['engine']).ON_DEMAND:
+  if demand and profile in PROFILES and backends.resolve(PROFILES[profile]['engine']).EXTERNAL:
    recover,recovery_reason=self.recovery_policy.decide(time.time(),settings['demand_armed'],owned,listener_present(socket) if not owned else True,games,bool(self.active) and not ignore_action)
    if settings['demand_armed']:due=False
    if not owned and settings['demand_armed']:reason=recovery_reason

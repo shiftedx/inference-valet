@@ -35,7 +35,8 @@ def validator_available(profile):
 
 
 def capabilities(profile):
-    backend = backends.resolve(profile['engine'])
+    # An engine without a loaded backend gets no advertised guarantees.
+    backend = backends.get(profile['engine']) or backends.base.Backend()
     grammar = backend.STRUCTURED_OUTPUT == 'grammar'
     validated = backend.STRUCTURED_OUTPUT == 'validated'
     schema = True if grammar else validator_available(profile) if validated else None

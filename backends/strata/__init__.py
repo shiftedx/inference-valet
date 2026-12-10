@@ -17,7 +17,6 @@ class Strata(Backend):
     NAME = 'strata'
     LABEL = 'Strata'
     EXTERNAL = True
-    ON_DEMAND = True
     CONTEXT_RESERVE = 8
     RESPONSES = True
     STRUCTURED_OUTPUT = 'validated'

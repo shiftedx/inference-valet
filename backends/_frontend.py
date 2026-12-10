@@ -3,7 +3,7 @@ import json
 import pathlib
 import re
 
-from backends.base import Backend, HOST, PORT, Launch, digest, file_digest, terminate_tree, write_runtime
+from backends.base import Backend, HOST, PORT, Launch, digest, file_digest, write_runtime
 
 
 class Frontend(Backend):
@@ -12,8 +12,8 @@ class Frontend(Backend):
                                '--model-url', '--rpc', '--parallel'})
 
     def record(self, profile, process, launch):
-        return dict(exe=process.exe(), engine_exe=str(profile['exe']), command=process.cmdline(),
-                    runtime_config=str(launch.runtime), runtime_sha256=file_digest(launch.runtime),
+        # The owned process is the interpreter (Valet records its real exe); also pin the runtime config.
+        return dict(runtime_config=str(launch.runtime), runtime_sha256=file_digest(launch.runtime),
                     settings_sha256=digest(profile[self.NAME]))
 
     def matching_record(self, record, cmdline):
@@ -49,9 +49,6 @@ class DeepSeekFrontend(Frontend):
                 or not (k.startswith(self.ENV_PREFIXES) or k in ('PYTHONPATH', 'CUDA_DEVICE_ORDER', 'CUDA_VISIBLE_DEVICES'))
                 for k, v in env.items()):
             raise ValueError(f'Invalid {name} launch environment')
-        args = entry.get('args', [])
-        if not isinstance(args, list) or any(not isinstance(a, str) or a.partition('=')[0] in self.RESERVED_ARGS for a in args):
-            raise ValueError(f'{name} args must not override model, context or transport')
 
     def label(self, entry, context, slots):
         return shared_pool_label(entry, context, slots)
@@ -134,9 +131,6 @@ class DeepSeekFrontend(Frontend):
     def metadata(self, key, profile, store, ceiling):
         return dict(kv_cache_tokens=profile['context'], supports_vision=self.vision(profile.get('args') or []),
                     default_max_output_tokens=min(self.DEFAULT_OUTPUT_TOKENS, ceiling) if self.DEFAULT_OUTPUT_TOKENS else None)
-
-    def stop(self, process, record):
-        terminate_tree(process)
 
 
 def shared_pool_label(entry, context, slots):

@@ -7,7 +7,9 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.request import Request, urlopen
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+
+import backends
 
 from backends.llamacpp.metrics import History, Observation
 from ai_provider import make_server
@@ -60,8 +62,10 @@ class ProviderMetricsTests(unittest.TestCase):
             observer.finish=complete
             return observer
         self.factory=Mock(side_effect=observe)
+        observer=patch.object(backends.get('llamacpp'),'performance_observer',self.factory)
+        observer.start();self.addCleanup(observer.stop)
         self.api=self.start(make_server('PRIVATE_AUTH',lambda:{'fixture':self.profile},lambda _:'fixture',
-                             port=0,backend_port=self.backend.server_port,performance=self.factory))
+                             port=0,backend_port=self.backend.server_port))
 
     def start(self,server):
         threading.Thread(target=server.serve_forever,kwargs={'poll_interval':.01},daemon=True).start()

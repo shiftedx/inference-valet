@@ -24,11 +24,11 @@ from backends.base import launch_fingerprint, terminate_tree
 
 ROOT = pathlib.Path(__file__).resolve().parent
 OWNER = STATE_DIR / "ninfer-owner.json"
-# Valet always owns the listener, context and slot settings.
-RESERVED_ARGS = {"--host", "--port", "--max-context", "--max-concurrency", "--model-id", "--config"}
 # Exit status and log prefix for a load the admission guard refused: not a failure.
 DEFERRED_EXIT = 75
 DEFERRED = "VALET-LOAD-DEFERRED: "
+# After Valet's Stop, the launcher stops the engine (graceful first); the wrapper only backs it up.
+STOP_HANDOFF_SECONDS = 15
 
 
 def describe(key, entry, python):
@@ -50,11 +50,9 @@ def describe(key, entry, python):
     context, slots = entry["context"], entry.get("slots", 1)
     if type(context) is not int or context < 1 or type(slots) is not int or slots < 1:
         raise ValueError("Profile context and slots must be positive integers")
-    args = entry.get("args", [])
-    if not isinstance(args, list) or any(not isinstance(arg, str) or arg.partition("=")[0] in RESERVED_ARGS
-                                         for arg in args):
-        raise ValueError("Profile args must not override listener, context, or slots")
+    backend.check_args(entry)
     backend.validate(entry)
+    args = entry.get("args", [])
     label = backend.label(entry, context, slots)
     profile = dict(label=label, name=label, profile=key, engine=name, context=context, slots=slots,
                    model=entry["model"], exe=exe, artifact=artifact, args=args,
@@ -67,6 +65,8 @@ def describe(key, entry, python):
 def descriptors(python, issues=None):
     """Profiles from config; with ``issues``, a bad entry is reported there and skipped."""
     profiles = {}
+    if issues is not None and "profiles" in CONFIG and "ninfer_profiles" in CONFIG:
+        issues.append("config: both profiles and ninfer_profiles are set; ninfer_profiles is ignored")
     for key, entry in profile_entries(CONFIG).items():
         try:
             profiles[key] = describe(key, entry, python)
@@ -131,20 +131,22 @@ def run(key):
             raise ValueError(f"{backend.label_text} API authentication requires a Valet API token")
     options = guard.options
     launch = child = record = None
-    emergency = False
+    emergency = handed_off = False
     try:
         launch = backend.launch(profile, STATE_DIR, secret)
         child = subprocess.Popen(launch.command, cwd=profile["exe"].parent, env={**os.environ, **launch.env})
         process = psutil.Process(child.pid)
+        # The real process executable: an interpreter or launcher when command[0] is not the engine.
         record = dict(pid=child.pid, created=process.create_time(), profile=key, backend=backend.NAME,
-                      exe=str(profile["exe"]), artifact=str(profile["artifact"]), command=process.cmdline(),
-                      profile_sha256=launch_fingerprint(profile))
+                      exe=process.exe(), engine_exe=str(profile["exe"]), artifact=str(profile["artifact"]),
+                      command=process.cmdline(), profile_sha256=launch_fingerprint(profile))
         record.update(backend.record(profile, process, launch))
         write_json(OWNER, record)
         low_since = None
         next_game_check = 0
         while child.poll() is None:
             if cancelled():
+                handed_off = True
                 return 0
             hardware = host_hardware()
             commit = hardware.get("commit_free_gib")
@@ -167,12 +169,18 @@ def run(key):
         return child.returncode
     finally:
         if child is not None and child.poll() is None:
+            if handed_off:  # One graceful stop per Stop: Valet's own; never a concurrent second one.
+                try:
+                    child.wait(timeout=STOP_HANDOFF_SECONDS)
+                except subprocess.TimeoutExpired:
+                    pass
             try:
-                process = psutil.Process(child.pid)
-                if emergency or record is None:
-                    terminate_tree(process)
-                else:
-                    backend.stop(process, record)
+                if child.poll() is None:
+                    process = psutil.Process(child.pid)
+                    if emergency or record is None or handed_off:
+                        terminate_tree(process)
+                    else:
+                        backend.stop(process, record)
             except psutil.Error:
                 pass
             child.wait(timeout=15)

@@ -121,6 +121,24 @@ class PluginTests(unittest.TestCase):
         self.assertTrue(any(issue.startswith('ex: Unknown engine') for issue in issues))
         self.assertEqual(len(issues), 2)
 
+    def test_plugin_calling_sys_exit_is_reported_not_fatal(self):
+        (self.plugins / 'quits.py').write_text('import sys\nsys.exit("fixture exit")\n')
+        loaded = self.load()
+        self.assertEqual(set(loaded), BUNDLED)
+        self.assertTrue(any('quits' in issue and 'SystemExit' in issue for issue in backends.ISSUES))
+
+    def test_package_plugin_imports_its_own_submodules(self):
+        package = self.plugins / 'example'
+        package.mkdir()
+        template = (ROOT / 'backends/_template.py').read_text(encoding='utf-8')
+        (package / 'helper.py').write_text('LABEL = "Packaged example"\n')
+        (package / '__init__.py').write_text(template.replace("    LABEL = 'Example'", "    LABEL = helper.LABEL")
+                                             .replace('from backends.base import', 'from . import helper\nfrom backends.base import'),
+                                             encoding='utf-8')
+        loaded = self.load()
+        self.assertEqual(backends.ISSUES, [])
+        self.assertEqual(loaded['example'].LABEL, 'Packaged example')
+
     def test_missing_plugin_folder_is_an_issue(self):
         backends.load(dict(backend_dirs=[str(self.root / 'absent')]), reload=True)
         self.assertEqual(backends.ISSUES, ['backend_dirs entry not found: absent'])
@@ -131,6 +149,16 @@ class ConfigKeyTests(unittest.TestCase):
         self.assertEqual(ai_config.profile_entries({'ninfer_profiles': {'a': {}}}), {'a': {}})
         self.assertEqual(ai_config.profile_entries({'ninfer_profiles': {'a': {}}, 'profiles': {'b': {}}}), {'b': {}})
         self.assertEqual(ai_config.profile_entries({}), {})
+
+    def test_both_profile_keys_are_reported(self):
+        issues = []
+        with patch.object(ai_ninfer, 'CONFIG', {'profiles': {}, 'ninfer_profiles': {'old': {}}}):
+            self.assertEqual(ai_ninfer.descriptors('python.exe', issues), {})
+        self.assertEqual(issues, ['config: both profiles and ninfer_profiles are set; ninfer_profiles is ignored'])
+
+    def test_unknown_engine_is_not_given_default_behaviour(self):
+        with self.assertRaisesRegex(ValueError, "Unknown engine 'custom'"):
+            backends.resolve('custom')
 
     def test_api_key_falls_back_to_legacy_key_and_environment(self):
         with patch.dict(ai_config.os.environ, {'STRATA_API_KEY': 'env'}):
