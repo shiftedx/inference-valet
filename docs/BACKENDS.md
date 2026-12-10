@@ -48,12 +48,16 @@ A backend module exposes `backend = Engine()`, where `Engine` subclasses
 | `stop(process, record)` | no | terminate the verified process tree |
 | `telemetry(fetch, sample)` | no | `/metrics` and `/v1/status` |
 | `metadata`, `prepare_request`, `CONTEXT_RESERVE`, capability flags | no | independent slots, unchanged requests, unknown capabilities |
+| `EXTERNAL` | Strata only | `False`; marks the external-deployment paths core keeps for Strata |
 
 Rules every backend keeps:
 
 - Never put the API token in the command line; use `credentials()` or `Launch.env`.
-- `stop()` receives a process Valet has already verified as owned. A graceful step must
-  re-check `matching_record()` before terminating.
+- `stop()` receives a process Valet has already verified as owned. Send a graceful request
+  only when `owns_listener(process)` is true, and re-check `matching_record()` before
+  terminating. Valet sends one graceful stop per Stop.
+- Valet records the started process's real executable and command line. When `command[0]`
+  is an interpreter or launcher, that process must be the one holding the listener.
 - `matching_record()` must not accept a process because of its name or port alone.
 - Hooks must not load a model, write to the engine's install or change its tuning.
 

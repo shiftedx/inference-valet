@@ -10,8 +10,11 @@
 - Stop Basalt gracefully with `POST /unload` before terminating its verified process tree.
 - Report an admission refusal at load time as a deferred load that retries later instead of a failure.
 - Token counting never loads or switches models; a request for an inactive profile returns `409`. Model loads no longer hold the router lock, so waiting requests time out on schedule.
-- Make memory-guard limits configurable (`on_demand.guard_min_ram_gib`, `guard_min_commit_gib`, `guard_stop_commit_gib`, `guard_low_seconds`; defaults unchanged); unknown commit data no longer counts as low memory.
-- Fix the stop stamp after a reboot: an earlier boot's stop no longer cancels or delays loads.
+- Make memory-guard limits configurable (`on_demand.guard_min_ram_gib`, `guard_min_commit_gib`, `guard_stop_commit_gib`, `guard_low_seconds`; defaults unchanged).
+- Behaviour change: when Windows commit data is unavailable, the memory guard now ignores commit headroom and checks free RAM only; previously it treated unknown commit as low memory and stopped the engine.
+- Fix the stop stamp after a reboot: an earlier boot's stop no longer cancels or delays loads. `last-stop.txt` keeps its integer format for older readers; the boot is stored in `last-stop-boot.txt`.
+- Stops send at most one graceful request, only to the verified owner of the listener, with a 5-second limit.
+- Warn under `backend_issues` when both `profiles` and `ninfer_profiles` are set; a deferred load no longer records the same issue on every retry.
 - Name the right interpreter when a non-Strata profile's Python is missing.
 - Tests isolate config and state even without `AI_PROFILES_CONFIG`.
 

@@ -1,6 +1,6 @@
 # Agent guide
 
-Windows tray controller for local inference engines: Tkinter/ttk UI, verified process control, game/resource admission, optional on-demand loading and idle restore. Engines are plugins in `backends/` behind one contract; core modules never name an engine. Read [setup](docs/SETUP.md) and [backends](docs/BACKENDS.md) before configuring a host or adding an engine.
+Windows tray controller for local inference engines: Tkinter/ttk UI, verified process control, game/resource admission, optional on-demand loading and idle restore. Engines are plugins in `backends/` behind one contract; core modules reach them through the registry, except the Strata external-deployment paths (`EXTERNAL`; see `backends/strata/__init__.py`). Read [setup](docs/SETUP.md) and [backends](docs/BACKENDS.md) before configuring a host or adding an engine.
 
 ## Layout
 
