@@ -5,6 +5,15 @@
 - Add Basalt engine profiles (`engine: basalt`) with model/engine settings, control vectors, staged prefill and per-profile token budgets.
 - Publish recommended input/output budgets separately from hard limits in model discovery.
 - Record privacy-safe routing and backend service failures; diagnose empty inference output and interrupted streams.
+- Move every engine into a `backends/` plugin behind one documented contract (`backends/base.py`, `backends/_template.py`); load extra plugins from the optional `backend_dirs` config list. Unknown engines and broken plugins are skipped and reported under `backend_issues` instead of stopping startup.
+- Accept `profiles` (preferred over `ninfer_profiles`) and `api_key` (falling back to `strata_api_key`); `activity.comfyui_url` is preferred over `on_demand.comfyui_url` for observation. Existing configs keep working, and servers started by the previous version are still recognized as owned.
+- Stop Basalt gracefully with `POST /unload` before terminating its verified process tree.
+- Report an admission refusal at load time as a deferred load that retries later instead of a failure.
+- Token counting never loads or switches models; a request for an inactive profile returns `409`. Model loads no longer hold the router lock, so waiting requests time out on schedule.
+- Make memory-guard limits configurable (`on_demand.guard_min_ram_gib`, `guard_min_commit_gib`, `guard_stop_commit_gib`, `guard_low_seconds`; defaults unchanged); unknown commit data no longer counts as low memory.
+- Fix the stop stamp after a reboot: an earlier boot's stop no longer cancels or delays loads.
+- Name the right interpreter when a non-Strata profile's Python is missing.
+- Tests isolate config and state even without `AI_PROFILES_CONFIG`.
 
 ## 0.7.0
 

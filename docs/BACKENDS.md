@@ -1,4 +1,84 @@
-# Backend contract
+# Backends
+
+Valet runs one inference engine at a time on loopback port 8080. Each engine is a small
+Python plugin in `backends/`; Valet keeps everything that must behave the same for every
+engine: verified process ownership, game and resource admission, the memory guard,
+recovery limits, provider authentication and the request queue.
+
+| Engine | `engine` value | Module |
+|---|---|---|
+| Basalt (reference) | `basalt` | `backends/basalt.py` |
+| llama.cpp | `llamacpp` | `backends/llamacpp/` |
+| Infernix / NInferEZ | `infernix` / `ninfer` | `backends/infernix.py`, `backends/ninfer.py` |
+| Project Maya, Strata DeepSeek, Delta | `maya` / `dsv41` / `delta` | `backends/maya.py`, `backends/dsv41.py`, `backends/delta.py` |
+| External Strata deployment | `strata` | `backends/strata/` |
+
+## Profiles
+
+Register engine profiles under `profiles` in the local `config.json` (the older
+`ninfer_profiles` key is still read when `profiles` is absent). Each named entry supplies
+`engine`, `label`, absolute `exe` and `artifact` paths, `model` (the API alias), `context`,
+`slots`, optional `auth: true` and optional engine `args`. Engine-specific fields are
+documented per engine below.
+
+- The API token is `api_key` (falling back to `strata_api_key`, then the `STRATA_API_KEY`
+  environment variable). Backends receive it through a file or the environment, never argv.
+- An entry with an unknown `engine` or invalid fields is skipped; Valet still starts and
+  lists the problem under `backend_issues` in `ai-launcher.py --diagnose`.
+- Memory guard limits for a running engine are configurable under `on_demand`:
+  `guard_min_ram_gib` (4), `guard_min_commit_gib` (2), `guard_stop_commit_gib` (1) and
+  `guard_low_seconds` (3). Unknown commit data is not treated as low memory.
+
+## The backend contract
+
+A backend module exposes `backend = Engine()`, where `Engine` subclasses
+`backends.base.Backend`. The full hook list with defaults is the docstring of
+[`backends/base.py`](../backends/base.py).
+
+| Hook | Required | Default |
+|---|---|---|
+| `NAME` | yes | profile `engine` value; unique |
+| `command(profile)` or `launch(profile, state_dir, secret)` | yes | argv serving the profile on `HOST:PORT` |
+| `LABEL`, `EXECUTABLE`, `ARTIFACT_SUFFIXES`, `RESERVED_ARGS` | no | any executable/artifact; listener/context flags always reserved |
+| `AUTH` | no | `optional`; `required` or `unsupported` |
+| `validate`, `settings`, `label`, `verify_assets` | no | `args` check, no extra fields, standard label, no preflight |
+| `credentials(profile, secret, state_dir)` | no | refuse `auth: true` |
+| `record`, `matching_record`, `matching_profile` | no | exact recorded command line plus a profile fingerprint |
+| `ready`, `serving` | no | ready once `/v1/models` lists the model |
+| `stop(process, record)` | no | terminate the verified process tree |
+| `telemetry(fetch, sample)` | no | `/metrics` and `/v1/status` |
+| `metadata`, `prepare_request`, `CONTEXT_RESERVE`, capability flags | no | independent slots, unchanged requests, unknown capabilities |
+
+Rules every backend keeps:
+
+- Never put the API token in the command line; use `credentials()` or `Launch.env`.
+- `stop()` receives a process Valet has already verified as owned. A graceful step must
+  re-check `matching_record()` before terminating.
+- `matching_record()` must not accept a process because of its name or port alone.
+- Hooks must not load a model, write to the engine's install or change its tuning.
+
+## Write a backend
+
+1. Copy [`backends/_template.py`](../backends/_template.py) to `backends/<name>.py`, or to a
+   folder of your own listed in config: `"backend_dirs": ["C:/ValetPlugins"]`. Bundled
+   backends win a name clash; a plugin that fails to import is reported, not fatal.
+2. Set `NAME`, implement `command()` and, if the engine accepts a token, `credentials()`.
+   Add `RESERVED_ARGS` for every flag Valet controls (context, slots, model, port).
+3. Add a profile with `"engine": "<name>"` under `profiles` and reopen Valet.
+4. Check it without loading a model: `ai-launcher.py --list` shows the profile and
+   `ai-launcher.py --diagnose` lists `backends` and any `backend_issues`.
+5. Add a test next to `tests/test_backend_contract.py`; `backends.base.check(backend)`
+   returns contract errors. Loading and inference are a separate live check.
+
+## Basalt
+
+- Register `engine: "basalt"` with Basalt's `exe`, a `.basalt` artifact, `auth: true`, an
+  absolute `server_python`, and optional `server_site_packages`, `model_settings`,
+  `engine_settings`, `staged_prefill` and `token_budget`. Profile `args` are not accepted.
+  Valet starts Basalt through `backends/_basalt_launcher.py` and passes the token in
+  `STRATA_API_KEY`.
+- Unloading first asks Basalt to `POST /unload`, then stops the verified process tree.
+  A server started by an earlier Valet version is still recognized as owned.
 
 ## Existing Strata deployment
 
@@ -12,11 +92,11 @@
 - HTTP: `/health`, `/v1/models`, `/v1/status`, `/metrics`; default port `8080`.
 - Manual **Load model** / **Switch model**: start the selected profile, then `POST /load` on the verified managed listener; wait for loaded status, context and concurrency before reporting Ready. Surface admission/load failures.
 - Automatic on-demand restore/recovery: restore the unloaded listener; load on the next admitted request.
-- Authenticated Strata: set `strata_api_key` in Valet's local `config.json` (or `STRATA_API_KEY` in the environment). Valet authenticates telemetry and passes the key to the backend through its environment. View or copy the masked token in the dashboard details → API access tab. Restart Valet after changing it; managed scripts must forward `STRATA_API_KEY` to Strata.
+- Authenticated Strata: set `api_key` (or the older `strata_api_key`) in Valet's local `config.json` (or `STRATA_API_KEY` in the environment). Valet authenticates telemetry and passes the key to the backend through its environment. View or copy the masked token in the dashboard details → API access tab. Restart Valet after changing it; managed scripts must forward `STRATA_API_KEY` to Strata.
 
 ## NInfer and Infernix
 
-- Register an installed Windows runtime under `ninfer_profiles` in local `config.json`. Each named entry supplies `engine`, `label`, `exe`, `artifact`, `model`, `context`, `slots` and optional engine `args`.
+- Register an installed Windows runtime under `profiles` in local `config.json`. Each named entry supplies `engine`, `label`, `exe`, `artifact`, `model`, `context`, `slots` and optional engine `args`.
 - Reopen Valet to discover the entry. Select it from the same model picker as Strata. Its runtime and artifact paths must be absolute.
 - Valet owns one listener on port 8080. NInfer-family profiles bind to loopback, load when selected, and use **Restore when idle**. Strata profiles can restore an unloaded listener and load on request.
 - Set `auth: true` on an Infernix profile to reuse Valet's configured API token. NInferEZ profiles use the loopback listener without token forwarding.
@@ -38,7 +118,7 @@
 ## llama.cpp GGUF profiles
 
 - Install an official Windows CUDA llama.cpp runtime separately, including its matching CUDA runtime DLLs. Valet does not download, convert or quantize weights.
-- Add an entry under the existing `ninfer_profiles` config section with `engine: "llamacpp"`, an absolute `exe` pointing to `llama-server.exe`, an absolute GGUF `artifact`, `label`, `model` (the API alias), `context`, `slots`, and `auth: true`. Keep model files and host tuning in local config, outside the application repository.
+- Add an entry under `profiles` with `engine: "llamacpp"`, an absolute `exe` pointing to `llama-server.exe`, an absolute GGUF `artifact`, `label`, `model` (the API alias), `context`, `slots`, and `auth: true`. Keep model files and host tuning in local config, outside the application repository.
 - This adapter initially advertises text input only. It uses the existing verified process ownership, game/resource admission, manual Unload, idle restore and model-switch draining controls.
 - Managed arguments bind loopback port 8080, set the alias and slot count, enable read-only slot telemetry, and disable unified KV. `context` is per slot; native `--ctx-size` is `context × slots`. Discovery reports independent slot capacities, not an inflated per-request context. The backend's live capacity must match before Valet reports Ready/loaded.
 - Optional `args` carry native settings. DFlash2 uses `--spec-type draft-dflash`, `--spec-draft-model <absolute GGUF path>`, `--spec-draft-ngl <layers>` and `--spec-draft-n-max <tokens>`. Use a build with DFlash2 support and a compatible drafter. Missing draft files fail preflight before the existing model is stopped.
@@ -113,7 +193,7 @@ Example series: `valet_performance_decode_tokens_per_second`, `valet_performance
 
 ### Claude Code / Anthropic Messages
 
-Valet also routes `POST /v1/messages` and `POST /v1/messages/count_tokens` to the selected backend's native Anthropic API. Use a Strata or NInfer-family runtime that implements these endpoints; Valet does not translate Messages into Chat Completions. The same admission, profile loading, request queue and stream-draining rules apply. Token counting can load an inactive profile so the backend can count its rendered prompt accurately.
+Valet also routes `POST /v1/messages` and `POST /v1/messages/count_tokens` to the selected backend's native Anthropic API. Use a Strata or NInfer-family runtime that implements these endpoints; Valet does not translate Messages into Chat Completions. The same admission, profile loading, request queue and stream-draining rules apply. Token counting never loads or switches models: it is answered by the resident profile, and a request for another profile returns `409` with `x-should-retry: false`.
 
 Use the **root** URL for Anthropic clients, without `/v1`. The token is the same Valet API token shown under API access. Both `Authorization: Bearer ...` and `x-api-key` authenticate requests. For example, in the PowerShell session that starts Claude Code:
 
@@ -163,7 +243,7 @@ Protocol references: [Claude Code gateway compatibility](https://code.claude.com
 
 ## Native Project Maya DeepSeek
 
-- Register `engine: "maya"` under `ninfer_profiles`; use the installed `maya-ds4.exe` and the existing GGUF artifact.
+- Register `engine: "maya"` under `profiles`; use the installed `maya-ds4.exe` and the existing GGUF artifact.
 - Supply absolute `server_python`, `server_script` (`serve/server.py`), `pack`, and `tokenizer` paths. Install Maya's Python dependencies separately.
 - Valet fixes the loopback listener, context, and single serving slot. Pass native performance and vision options through `args`; use `--cpu-threads` for worker count, and `--threads on` for chunked prefill.
 - Optional `env` accepts `MAYA_*`, `DS4_*`, Python dependency paths, and CUDA device selection. Configure credentials only through Valet's existing API token; Valet forwards it as `MAYA_API_KEY`.

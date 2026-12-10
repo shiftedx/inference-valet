@@ -1,6 +1,6 @@
 # Agent guide
 
-Windows tray controller for external Strata: Tkinter/ttk UI, verified process control, game/resource admission, optional on-demand loading and idle restore. Read [setup](docs/SETUP.md) and [backend contract](docs/BACKENDS.md) before configuring a host.
+Windows tray controller for local inference engines: Tkinter/ttk UI, verified process control, game/resource admission, optional on-demand loading and idle restore. Engines are plugins in `backends/` behind one contract; core modules never name an engine. Read [setup](docs/SETUP.md) and [backends](docs/BACKENDS.md) before configuring a host or adding an engine.
 
 ## Layout
 
@@ -11,7 +11,10 @@ Windows tray controller for external Strata: Tkinter/ttk UI, verified process co
 | `ai_profiles.py`, `ai_profile_editor.py` | External profile discovery; validated, backed-up external profile edits |
 | `ai_widgets.py`, `ai_branding.py`, `ai_telemetry.py` | Shared font/geometry tokens, app identity, read-only telemetry |
 | `ai_idle.py`, `ai_demand.py`, `ai_recovery.py` | Game discovery, idle delay, native admission, listener recovery |
-| `backends/strata/` | Managed wrappers; install outside this repo |
+| `ai_ninfer.py`, `ai_provider*.py` | Generic engine wrapper (ownership record, memory guard, deferral); provider routing |
+| `backends/__init__.py`, `backends/base.py`, `backends/_template.py` | Plugin registry (`backend_dirs`), contract base class and defaults, template |
+| `backends/basalt.py` (reference), `llamacpp/`, `infernix.py`, `ninfer.py`, `maya.py`, `dsv41.py`, `delta.py` | One module per engine |
+| `backends/strata/` | Strata backend plus managed wrappers; install outside this repo |
 | `scripts/`, `tests/` | Setup/startup/integration; unit, native HTTP and Tk workflow checks |
 
 ## Configure a host
@@ -31,14 +34,15 @@ Windows tray controller for external Strata: Tkinter/ttk UI, verified process co
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-Use isolated `AI_PROFILES_CONFIG` / `state_dir`; tests create temporary profiles for populated and empty discovery cases. Native HTTP tests skip without Strata; for full integration, use its dependency-complete Python and add Valet's site-packages to `PYTHONPATH` if needed. Report passed/skipped separately. A UI check is not a load/inference check. GitHub CI runs backend-independent Windows tests.
+Use isolated `AI_PROFILES_CONFIG` / `state_dir` (`tests/valet_test_env.py` substitutes a temporary one and refuses the default state folder); tests create temporary profiles for populated and empty discovery cases. Native HTTP tests skip without Strata; for full integration, use its dependency-complete Python and add Valet's site-packages to `PYTHONPATH` if needed. Report passed/skipped separately. A UI check is not a load/inference check. GitHub CI runs backend-independent Windows tests.
 
 ## Preserve contracts
 
 - Game priority: Steam roots, Windows game records, `extra_games`, fullscreen/presentation guard; unknown inspection blocks loading. Retain on-demand grace, native HTTP authentication, cancellation/SSE and admission checks.
 - Manual Unload disarms immediate listener recovery. Optional idle restore is independent; delay 5/10/15/20/25/30 minutes, default 20. UI-only changes must not rearm recovery.
 - Recovery every 10 seconds; at most three attempts per 10 minutes with persisted backoff. Never force recovery through an occupied port or kill a live peer application.
-- Reverify executable/script path and creation time immediately before stopping; retain graceful shutdown and authenticated GUI IPC.
+- Reverify executable/script path and creation time immediately before stopping; retain graceful shutdown (backend `stop()` hooks re-check ownership) and authenticated GUI IPC.
+- Backends never receive the API token in argv, never accept a process by name or port alone, and an unknown engine or broken plugin is reported, never fatal.
 - Preserve legacy pipe `AI-Profiles`, state `AIProfiles`, task `AI Profiles - Idle Reload`.
 - Quiet Valet: follow [BRANDING.md](BRANDING.md); folded-V identity, aubergine surfaces, vermilion actions and parchment text; flat/compact layout, shared `ui_font` / control sizes, equal grid columns, real data. Preserve keyboard input, DPI bounds and native window controls; verify 100/150/200%, resized forms and tray fallback.
 - Profile saves preserve unexposed settings, reject stale snapshots and back up originals; apply only on a later profile launch. Save never hot-reloads a model.

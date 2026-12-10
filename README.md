@@ -3,7 +3,7 @@
 <h1 align="center">Inference Valet</h1>
 
 <p align="center"><b>Your GPU when you game. Your model when you need it.</b><br>
-Automatic game detection, model loading and idle restore for Strata and NInfer-family engines on Windows.</p>
+Automatic game detection, model loading and idle restore for local inference engines on Windows, with a small plugin per engine.</p>
 
 <p align="center">
   <img src="docs/assets/version.svg" alt="Version 0.7.0">
