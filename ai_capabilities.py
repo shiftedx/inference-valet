@@ -5,8 +5,7 @@ import pathlib
 import subprocess
 import time
 
-
-RESPONSES_BACKENDS = {'strata', 'infernix', 'llamacpp', 'delta', 'maya', 'dsv41', 'basalt'}
+import backends
 
 
 @functools.lru_cache(maxsize=32)
@@ -29,31 +28,23 @@ def _validator(python, pythonpath, interval):
 
 
 def validator_available(profile):
-    engine = profile['engine']
-    if engine == 'strata':
-        command = profile.get('command') or []
-        python = command[0] if command else ''
-        pythonpath = ''
-    else:
-        settings = profile.get(engine) or {}
-        python = settings.get('server_python', '')
-        pythonpath = settings.get('env', {}).get('PYTHONPATH', '')
+    python, pythonpath = backends.resolve(profile['engine']).serving_python(profile)
     if not python:
         return None
     return _validator(str(python), pythonpath, int(time.monotonic() // 300))
 
 
 def capabilities(profile):
-    engine = profile['engine']
-    grammar = engine in ('infernix', 'llamacpp', 'basalt')
-    validated = engine in ('strata', 'dsv41', 'maya')
+    backend = backends.resolve(profile['engine'])
+    grammar = backend.STRUCTURED_OUTPUT == 'grammar'
+    validated = backend.STRUCTURED_OUTPUT == 'validated'
     schema = True if grammar else validator_available(profile) if validated else None
     formats = ['json_object', 'json_schema'] if grammar or validated else []
     endpoints = {'/v1/chat/completions': 'response_format'} if formats else {}
-    if formats and engine in RESPONSES_BACKENDS:
+    if formats and backend.RESPONSES:
         endpoints['/v1/responses'] = 'text.format'
     return dict(
-        supports_tool_calling=True if engine in ('basalt', 'infernix', 'llamacpp', 'strata') else None,
+        supports_tool_calling=backend.TOOL_CALLING,
         supports_json_mode=bool(formats),
         supports_json_schema=schema if formats else None,
         supports_structured_outputs=schema if formats else None,
@@ -65,5 +56,5 @@ def capabilities(profile):
             stream_buffered=False if grammar else True if validated else None,
             endpoints=endpoints,
             # This does not claim Anthropic output_config.format support.
-            anthropic_output_format=False if engine == 'infernix' else None),
-        tool_calling=dict(strict_schema=True if engine == 'infernix' else False if validated else None))
+            anthropic_output_format=backend.ANTHROPIC_OUTPUT_FORMAT),
+        tool_calling=dict(strict_schema=backend.STRICT_TOOL_SCHEMA))

@@ -1,4 +1,5 @@
 """Native Anthropic traffic must keep its semantics through Valet's profile router."""
+import valet_test_env  # isolates config and state; keep first
 import gc
 import http.client
 import json
@@ -122,14 +123,28 @@ class AnthropicProviderTests(unittest.TestCase):
 
     def test_token_count_and_v1_base_aliases(self):
         for profile in self.profiles:
+            self.current = profile  # Counting uses the resident profile; it never loads one.
             for path in ['/v1/messages/count_tokens', '/v1/v1/messages/count_tokens']:
                 response = self.open(path, {'model': profile, 'messages': []})
                 self.assertEqual(response.status, 200)
                 self.assertEqual(json.load(response), {'input_tokens': 12345})
                 self.assertEqual(self.backend.requests[-1][0], '/v1/messages/count_tokens')
+        self.loader.assert_not_called()
         response = self.open('/v1/v1/messages')
         self.assertEqual(response.status, 200)
         self.assertEqual(json.load(response)['model'], 's')
+
+    def test_token_count_never_loads_or_switches_models(self):
+        self.current = 'i'
+        response = self.open('/v1/messages/count_tokens', {'model': 's', 'messages': []})
+        self.assertEqual(response.status, 409)
+        self.assertEqual(response.getheader('x-should-retry'), 'false')
+        body = json.load(response)
+        self.assertEqual(body['type'], 'error')
+        self.assertIn('never loads', body['error']['message'])
+        self.loader.assert_not_called()
+        self.assertEqual(self.current, 'i')
+        self.assertFalse(any(path.endswith('count_tokens') for path, *_ in self.backend.requests))
 
     def test_stream_is_incremental_and_holds_router_until_message_stop(self):
         self.backend.release_stream.clear()

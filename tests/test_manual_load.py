@@ -1,4 +1,5 @@
 """Manual warm-up, authenticated control, and startup observation regressions."""
+import valet_test_env  # isolates config and state; keep first
 import contextlib
 import importlib.util
 import io
@@ -36,7 +37,8 @@ class ManualLoadTests(unittest.TestCase):
                 nonlocal loaded
                 calls.append('/load')
                 if cancel:
-                    (logs/'last-stop.txt').write_text(str(time.monotonic_ns()+1))
+                    time.sleep(.02)  # Past the monotonic clock tick of the start.
+                    a.record_stop(logs)
                 if load_error:
                     raise load_error
                 loaded = True

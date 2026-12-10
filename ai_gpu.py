@@ -1,5 +1,24 @@
-"""Read-only NVIDIA tuning telemetry and session averages."""
-import ctypes,math
+"""Read-only NVIDIA and Windows memory telemetry and session averages."""
+import ctypes,math,subprocess
+
+def nvidia_smi(query,timeout=2):
+ """CSV rows for one GPU 0 nvidia-smi query, without a console window."""
+ from ai_config import NVIDIA_SMI
+ try:result=subprocess.run([str(NVIDIA_SMI),'--id=0',query,'--format=csv,noheader,nounits'],capture_output=True,text=True,
+                            timeout=timeout,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+ except subprocess.TimeoutExpired as error:raise OSError('nvidia-smi timed out') from error
+ if result.returncode:raise OSError('nvidia-smi query failed')
+ return result.stdout
+
+class PerformanceInfo(ctypes.Structure):
+ _fields_=[('cb',ctypes.c_ulong)]+[(k,ctypes.c_size_t) for k in ('CommitTotal','CommitLimit','CommitPeak','PhysicalTotal','PhysicalAvailable','SystemCache','KernelTotal','KernelPaged','KernelNonpaged','PageSize')]+[(k,ctypes.c_ulong) for k in ('HandleCount','ProcessCount','ThreadCount')]
+
+def commit_memory():
+ """Windows commit charge in bytes, or None when the counter is unavailable."""
+ perf=PerformanceInfo();perf.cb=ctypes.sizeof(perf)
+ if not ctypes.windll.psapi.GetPerformanceInfo(ctypes.byref(perf),perf.cb):return None
+ return dict(used=perf.CommitTotal*perf.PageSize,total=perf.CommitLimit*perf.PageSize,
+             free=(perf.CommitLimit-perf.CommitTotal)*perf.PageSize)
 
 def finite(value):
  return isinstance(value,(int,float)) and not isinstance(value,bool) and math.isfinite(value)

@@ -1,3 +1,4 @@
+import valet_test_env  # isolates config and state; keep first
 import gc
 import json
 import pathlib
@@ -8,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.request import Request, urlopen
 from unittest.mock import Mock
 
-from ai_llamacpp_metrics import History, Observation
+from backends.llamacpp.metrics import History, Observation
 from ai_provider import make_server
 
 

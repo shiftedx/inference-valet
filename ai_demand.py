@@ -3,15 +3,13 @@ import json
 import math
 import os
 import psutil
-import pathlib
 import re
-import subprocess
 import threading
 import time
 import urllib.request
 import uuid
 
-from ai_config import CONFIG, NVIDIA_SMI, STATE_DIR, STRATA_ROOT
+from ai_config import CONFIG, STATE_DIR, STRATA_ROOT
 from ai_idle import GameDetector, Settings
 from ai_issues import record_issue, failure_code
 from ai_http_diagnostics import error_reason
@@ -19,7 +17,10 @@ from ai_http_diagnostics import error_reason
 DEFAULTS = dict(poll_seconds=1, grace_seconds=5, cooldown_seconds=30,
                 max_pending=8, request_timeout_seconds=600, load_timeout_seconds=300,
                 max_gpu_utilization=20, max_vram_used_mib=None,
-                min_free_vram_mib=None, min_ram_gib=None, min_commit_gib=None, load_retry_seconds=30)
+                min_free_vram_mib=None, min_ram_gib=None, min_commit_gib=None, load_retry_seconds=30,
+                # Memory guard for a running managed engine: stop after guard_low_seconds below
+                # either floor, or at once below guard_stop_commit_gib of commit headroom.
+                guard_min_ram_gib=4, guard_min_commit_gib=2, guard_stop_commit_gib=1, guard_low_seconds=3)
 
 OPTIONAL_HEADROOM = {'max_vram_used_mib','min_free_vram_mib','min_ram_gib','min_commit_gib'}
 
@@ -136,23 +137,14 @@ class Guard:
 
     @staticmethod
     def resources():
-        import ctypes
         import psutil
-        output = subprocess.check_output([NVIDIA_SMI, '--id=0',
-                    '--query-gpu=utilization.gpu,memory.used,memory.free',
-                    '--format=csv,noheader,nounits'], text=True, timeout=3,
-                    creationflags=subprocess.CREATE_NO_WINDOW)
-        util, used, free = map(float, output.strip().split(','))
-        class Perf(ctypes.Structure):
-            _fields_ = [('cb', ctypes.c_ulong)] + [(k, ctypes.c_size_t) for k in
-                ('CommitTotal','CommitLimit','CommitPeak','PhysicalTotal','PhysicalAvailable',
-                 'SystemCache','KernelTotal','KernelPaged','KernelNonpaged','PageSize')] + [
-                 (k, ctypes.c_ulong) for k in ('HandleCount','ProcessCount','ThreadCount')]
-        perf = Perf(); perf.cb = ctypes.sizeof(perf)
-        if not ctypes.windll.psapi.GetPerformanceInfo(ctypes.byref(perf), perf.cb):
+        from ai_gpu import commit_memory, nvidia_smi
+        util, used, free = map(float, nvidia_smi('--query-gpu=utilization.gpu,memory.used,memory.free', timeout=3).strip().split(','))
+        commit = commit_memory()
+        if commit is None:
             raise OSError('Windows commit counter unavailable')
         return dict(util=util, used=used, free=free, ram=psutil.virtual_memory().available/2**30,
-                    commit=(perf.CommitLimit-perf.CommitTotal)*perf.PageSize/2**30)
+                    commit=commit['free']/2**30)
 
 
 def install(server, guard=None):

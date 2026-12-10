@@ -1,6 +1,9 @@
+import valet_test_env  # isolates config and state; keep first
 import unittest
 
-from ai_telemetry import adapt_infernix, adapt_ninfer_stats, normalize_strata
+from ai_telemetry import normalize_strata
+from backends.infernix import adapt_infernix
+from backends.ninfer import adapt_ninfer_stats
 
 
 class InfernixTelemetryTests(unittest.TestCase):

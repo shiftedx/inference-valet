@@ -1,3 +1,4 @@
+import valet_test_env  # isolates config and state; keep first
 import json
 import pathlib
 import tempfile
@@ -6,8 +7,8 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock, patch
 
-from ai_llamacpp import telemetry
-from ai_llamacpp_metrics import History, Observation, SlotRates
+from backends.llamacpp import adapt as telemetry
+from backends.llamacpp.metrics import History, Observation, SlotRates
 from ai_telemetry import normalize_strata
 from ai_activity import build_activity
 
@@ -109,7 +110,7 @@ class LlamaMetricsTests(unittest.TestCase):
         o=self.observer();o.event({'type':'message_stop'})
         o.finish();o.finish()
         self.assertEqual(len(self.history.read(self.identity)),1)
-        with patch('ai_llamacpp_metrics.write_json',side_effect=OSError('disk full')):
+        with patch('backends.llamacpp.metrics.write_json',side_effect=OSError('disk full')):
             self.observer().finish(500)
 
     def test_slot_rates_reset_on_task_process_idle_or_counter_reset(self):

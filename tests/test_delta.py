@@ -1,3 +1,4 @@
+import valet_test_env  # isolates config and state; keep first
 import hashlib
 import json
 import pathlib
@@ -6,7 +7,13 @@ import tempfile
 import unittest
 from unittest.mock import Mock
 
-import ai_delta
+from backends.base import file_digest
+from backends.delta import backend as ai_delta
+
+
+def launch(backend, profile, root, secret=""):
+    run = backend.launch(profile, root, secret)
+    return run.command, run.runtime, run.env
 
 
 class DeltaTests(unittest.TestCase):
@@ -19,7 +26,7 @@ class DeltaTests(unittest.TestCase):
             model='deepseek',context=65536,slots=1,args=['--route-bias','0','--arena-gib','26'],delta=self.settings)
 
     def test_launch_pins_model_context_transport_and_keeps_secrets_out(self):
-        command,path,env=ai_delta.launch(self.profile,self.root)
+        command,path,env=launch(ai_delta,self.profile,self.root)
         cfg=json.loads(path.read_text())
         self.assertEqual(cfg['args'][:4],['-m',str(self.profile['artifact']),'--ctx','65536'])
         self.assertEqual(command[-4:],['--host','127.0.0.1','--port','8080'])
@@ -29,8 +36,8 @@ class DeltaTests(unittest.TestCase):
         self.assertEqual(env,self.settings['env'])
 
     def test_runtime_and_profile_tampering_are_rejected(self):
-        command,path,_=ai_delta.launch(self.profile,self.root)
-        record=dict(command=command,runtime_config=str(path),runtime_sha256=ai_delta.fingerprint(path),
+        command,path,_=launch(ai_delta,self.profile,self.root)
+        record=dict(command=command,runtime_config=str(path),runtime_sha256=file_digest(path),
             settings_sha256=hashlib.sha256(json.dumps(self.settings,sort_keys=True).encode()).hexdigest())
         self.assertTrue(ai_delta.matching_profile(record,self.profile,command))
         self.assertFalse(ai_delta.matching_profile(record,{**self.profile,'context':32768},command))

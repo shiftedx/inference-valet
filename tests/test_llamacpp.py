@@ -1,10 +1,11 @@
+import valet_test_env  # isolates config and state; keep first
 import json
 import pathlib
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-import ai_llamacpp as llama
+import backends.llamacpp as llama
 import ai_ninfer as native
 from ai_provider_runtime import catalog, loaded_profile
 
@@ -134,18 +135,18 @@ class LlamaCppTests(unittest.TestCase):
         slot = dict(id=0, is_processing=True, n_prompt_tokens=40000, n_prompt_tokens_processed=1000,
                     n_prompt_tokens_cache=39000, next_token=[{'n_decoded':12}], prompt='PRIVATE_PROMPT',
                     params={'key':'PRIVATE_KEY'}, generated='PRIVATE_OUTPUT')
-        metrics, status = llama.telemetry(props, [slot])
+        metrics, status = llama.adapt(props, [slot])
         self.assertEqual(metrics['live']['state'], 'generating')
         self.assertEqual(metrics['live']['running'], 1)
         self.assertIsNone(metrics['live']['queued'])
         self.assertIsNone(metrics['live'].get('tok_s'))
         self.assertNotIn('PRIVATE', json.dumps([metrics,status]))
         slot.update(n_prompt_tokens_processed=1000, n_prompt_tokens_cache=0, next_token=[])
-        self.assertEqual(llama.telemetry(props,[slot])[0]['live']['state'], 'reading')
+        self.assertEqual(llama.adapt(props,[slot])[0]['live']['state'], 'reading')
         slot['is_processing'] = False
-        self.assertEqual(llama.telemetry(props,[slot])[0]['live']['state'], 'idle')
+        self.assertEqual(llama.adapt(props,[slot])[0]['live']['state'], 'idle')
         with self.assertRaises(ValueError):
-            llama.telemetry({}, [])
+            llama.adapt({}, [])
 
     def test_llama_auth_file_is_not_a_toml_line_and_is_removed_after_exit(self):
         # Run the real native wrapper with a mocked process and guard; no executable starts.
@@ -157,6 +158,7 @@ class LlamaCppTests(unittest.TestCase):
         child.returncode = 0
         process = Mock()
         process.create_time.return_value = 456
+        process.cmdline.return_value = ['llama-server.exe']
         seen = {}
         def start(command, **kwargs):
             self.assertNotIn('private-fixture-token', ' '.join(command))

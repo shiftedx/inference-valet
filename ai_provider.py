@@ -9,9 +9,8 @@ from ai_issues import record_issue
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlsplit
 
-from ai_basalt import DEFAULT_OUTPUT_TOKENS
+import backends
 from ai_provider_runtime import ProfileRouter, ProfileUnavailable
-from ai_capabilities import RESPONSES_BACKENDS
 from ai_http_diagnostics import error_reason, ResponseShape
 
 PORT = 8079
@@ -73,9 +72,6 @@ def make_server(key, profiles, active_profile, port=PORT, backend_port=BACKEND_P
         allowed = tuple(ipaddress.IPv4Network(value) for value in lan_clients) if lan_clients else (interface.network,)
     router = router or ProfileRouter(active_profile)
     resident_profile = loaded_profile or active_profile
-    if performance is None:
-        from ai_llamacpp_metrics import observe_owned
-        performance = observe_owned
     bearer = "Bearer " + key
     authorization = bearer.encode("utf-8")
 
@@ -99,6 +95,8 @@ def make_server(key, profiles, active_profile, port=PORT, backend_port=BACKEND_P
                 self.send_header('Cache-Control', 'no-store')
             if request_id := getattr(self, "request_id", None):
                 self.send_header("X-Request-ID", request_id)
+            if status == 409:
+                self.send_header("x-should-retry", "false")  # Retrying cannot load the model.
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -280,30 +278,28 @@ def make_server(key, profiles, active_profile, port=PORT, backend_port=BACKEND_P
             if profile is None:
                 self.error(404, "Unknown Valet profile.", "model_not_found", "model")
                 return
-            if path == RESPONSES and profile["engine"] not in RESPONSES_BACKENDS:
+            backend = backends.resolve(profile["engine"])
+            if path == RESPONSES and not backend.RESPONSES:
                 self.error(404, "Use Chat Completions with this backend.", "unsupported_endpoint")
                 return
             try:
                 self.profile_key, self.backend_kind = profile_key, profile['engine']
                 admitted = time.monotonic()
-                with router.use(profile_key, catalog):
+                # Token counting uses the resident model only; it never loads or switches models.
+                with router.use(profile_key, catalog, load=path != COUNT_TOKENS):
                     self.route_wait = round(time.monotonic()-admitted, 3)
                     payload["model"] = profile["model"]
-                    if profile['engine'] == 'basalt':
-                        output_default = profile.get('default_max_output_tokens', DEFAULT_OUTPUT_TOKENS)
-                        if path == CHAT and not {'max_completion_tokens', 'max_tokens'} & payload.keys():
-                            payload['max_completion_tokens'] = output_default
-                        elif path == RESPONSES:
-                            payload.setdefault('max_output_tokens', output_default)
+                    backend.prepare_request(profile, path, payload)
                     observer = None
-                    if profile['engine'] == 'llamacpp' and path != COUNT_TOKENS:
+                    observe = backend.performance_observer and (performance or backend.performance_observer)
+                    if observe and path != COUNT_TOKENS:
                         try:
-                            observer = performance(admitted)
+                            observer = observe(admitted)
                         except Exception:
                             pass  # Telemetry never changes request routing or availability.
                     self.forward(path, payload, key, observer)
             except ProfileUnavailable as exc:
-                self.error(503, str(exc), exc.code, "model")
+                self.error(409 if exc.code == 'model_not_loaded' else 503, str(exc), exc.code, "model")
 
         def forward(self, path, payload, key, observer=None):
             conn = http.client.HTTPConnection("127.0.0.1", backend_port, timeout=620)

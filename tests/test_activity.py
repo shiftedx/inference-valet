@@ -1,3 +1,4 @@
+import valet_test_env  # isolates config and state; keep first
 import json
 import pathlib
 import sys
@@ -166,14 +167,14 @@ class SnapshotTests(unittest.TestCase):
 class ProbeTests(unittest.TestCase):
     def test_compute_query_sanitizes_names_and_accepts_wddm(self):
         completed = Mock(returncode=0, stdout='123, C:\\private\\python.exe, [N/A]\n456, worker.exe, 128\n')
-        with patch.object(activity.subprocess, 'run', return_value=completed) as run:
-            result = activity.read_gpu_processes('nvidia-smi')
+        with patch('ai_gpu.subprocess.run', return_value=completed) as run:
+            result = activity.read_gpu_processes()
         self.assertTrue(result['available'])
         self.assertEqual(result['processes'][0], dict(pid=123, name='python.exe', memory_mib=None))
         self.assertEqual(result['processes'][1]['memory_mib'], 128)
         self.assertIn('--id=0', run.call_args.args[0])
-        with patch.object(activity.subprocess, 'run', return_value=Mock(returncode=1)):
-            self.assertFalse(activity.read_gpu_processes('nvidia-smi')['available'])
+        with patch('ai_gpu.subprocess.run', return_value=Mock(returncode=1)):
+            self.assertFalse(activity.read_gpu_processes()['available'])
 
     def test_comfy_configuration_and_failures_are_never_idle(self):
         self.assertEqual(activity.read_comfy(None)['state'], 'not_configured')

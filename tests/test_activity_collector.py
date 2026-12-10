@@ -1,3 +1,4 @@
+import valet_test_env  # isolates config and state; keep first
 import pathlib
 import sys
 import unittest
@@ -29,7 +30,7 @@ class ActivityCollectorTests(unittest.TestCase):
         self.collector = telemetry.Collector(self.fetch, lambda: self.processes,
                                             lambda: {'owner_pid': 123, 'owner_created': 100.0},gpu_probe=lambda:{})
         self.host = self.enter(patch.object(telemetry, 'host_hardware', return_value={}))
-        self.driver = self.enter(patch.object(telemetry.subprocess, 'run', return_value=SimpleNamespace(
+        self.driver = self.enter(patch('ai_gpu.subprocess.run', return_value=SimpleNamespace(
             returncode=0, stdout='0, 100, 32768, 40, 20')))
         self.comfy = self.enter(patch('ai_activity.read_comfy', return_value={'state': 'not_configured'}))
         self.gpu = self.enter(patch('ai_activity.read_gpu_processes', return_value={'available': True, 'processes': []}))
@@ -50,13 +51,14 @@ class ActivityCollectorTests(unittest.TestCase):
 
     def test_llamacpp_history_and_live_counter_deltas_reach_collector(self):
         self.processes=[(self.listener,'ninfer-server')]
-        self.listener.name.return_value='llama-server.exe'
+        self.enter(patch('ai_ninfer.owned_process',return_value=(self.listener,{'backend':'llamacpp'})))
         props={'default_generation_settings':{'n_ctx':262144},'total_slots':1}
         slot=dict(id=0,id_task=1,is_processing=True,n_prompt_tokens=1040,
                   n_prompt_tokens_processed=100,n_prompt_tokens_cache=900,next_token=[{'n_decoded':40}])
         self.fetch.side_effect=lambda path:{'/health':{'status':'ok'},'/props':props,'/slots':[slot]}[path]
-        self.collector.llama_history=Mock()
-        self.collector.llama_history.read.return_value=[dict(time=1700000000,prefill_tok_s=2000,decode_tok_s=200,
+        history=Mock()
+        self.collector.backend_state['llamacpp']={'history':history}
+        history.read.return_value=[dict(time=1700000000,prefill_tok_s=2000,decode_tok_s=200,
                 prompt_tokens=1000,reused=900,drafts_offered=100,drafts_accepted=80,ttft_ms=250,output_tokens=40)]
         with patch.object(telemetry.time,'monotonic',return_value=1):first=self.collector.summary()
         self.assertIsNone(first['live_speed'])
@@ -66,7 +68,7 @@ class ActivityCollectorTests(unittest.TestCase):
         self.assertEqual(second['activity']['engine'],'llamacpp')
         self.assertEqual(second['activity']['recent'][0]['draft_percent'],80)
         self.assertEqual((second['last_speed'],second['last_prefill'],second['ttft_ms']),(200,2000,250))
-        self.collector.llama_history.read.assert_called_with((123,100.0))
+        history.read.assert_called_with((123,100.0))
         self.assertEqual({call.args[0] for call in self.fetch.call_args_list},{'/health','/props','/slots'})
 
     def test_listener_vanishes_during_sample_discards_native_results(self):

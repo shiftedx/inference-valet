@@ -1,4 +1,5 @@
 """Real loopback HTTP: fixed diagnostics, unchanged errors and streams, no GPU."""
+import valet_test_env  # isolates config and state; keep first
 import contextlib
 import gc
 import json
@@ -68,7 +69,7 @@ class ServiceDiagnosticsTests(unittest.TestCase):
     def test_all_router_failure_codes_are_recorded_and_response_preserved(self):
         for code in ('model_wait_timeout','backend_changed','profile_inactive','model_load_failed'):
             @contextlib.contextmanager
-            def reject(*_):
+            def reject(*_, **__):
                 raise ProfileUnavailable(code,'Fixture rejection')
                 yield
             self.router.use=reject

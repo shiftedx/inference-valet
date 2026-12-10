@@ -4,10 +4,11 @@ import math
 import threading
 import time
 
+import backends
+
 SCHEMA = 'inference-valet.metrics/1'
 STATES = {'ready', 'reading', 'generating', 'loading', 'busy', 'blocked', 'unloaded', 'offline', 'unavailable'}
 FINISHES = {'stop', 'length', 'cancelled', 'canceled', 'cancel', 'error', 'failed', 'complete', 'completed', 'eos', 'finished'}
-BACKENDS = {'strata', 'infernix', 'ninfer', 'llamacpp', 'delta', 'maya', 'dsv41'}
 HARDWARE = {
     'cpu_utilization_ratio': ('cpu', .01), 'ram_used_bytes': ('ram_used', 1),
     'ram_total_bytes': ('ram_total', 1), 'gpu_utilization_ratio': ('gpu_util', .01),
@@ -60,7 +61,7 @@ def sanitize(reading, key, profile):
     state = state if state in STATES else 'unavailable'
     profile = mapping(profile)
     info = {'id': key[:256] if isinstance(key, str) else None,
-            'backend': profile.get('engine') if profile.get('engine') in BACKENDS else None,
+            'backend': profile.get('engine') if profile.get('engine') in backends.load() else None,
             'loaded': True if state in {'ready', 'reading', 'generating', 'busy'} else
                       False if state in {'unloaded', 'offline'} else None,
             **{name: numeric(profile.get(source)) for name, source in {

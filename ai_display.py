@@ -1,7 +1,15 @@
 """Read effective Windows DPI and keep client geometry inside a display's work area."""
 from dataclasses import dataclass
+import ctypes
+from ctypes import wintypes
 import math
 import re
+
+
+class MonitorInfo(ctypes.Structure):
+    """Win32 MONITORINFO, shared by every GetMonitorInfoW caller in Valet."""
+    _fields_ = [('cbSize', wintypes.DWORD), ('monitor', wintypes.RECT),
+                ('work', wintypes.RECT), ('flags', wintypes.DWORD)]
 
 
 @dataclass(frozen=True)
@@ -17,11 +25,6 @@ class Display:
 
 def read_display(window, anchor=None):
     """Query the current display, not Tk's cached startup scaling."""
-    import ctypes
-    from ctypes import wintypes
-    class Info(ctypes.Structure):
-        _fields_ = [('size', wintypes.DWORD), ('monitor', wintypes.RECT),
-                    ('work', wintypes.RECT), ('flags', wintypes.DWORD)]
     try:
         user = ctypes.windll.user32
         user.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
@@ -30,7 +33,7 @@ def read_display(window, anchor=None):
         user.MonitorFromWindow.restype = wintypes.HANDLE
         user.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
         user.MonitorFromPoint.restype = wintypes.HANDLE
-        user.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(Info)]
+        user.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MonitorInfo)]
         user.GetDpiForWindow.argtypes = [wintypes.HWND]
         user.GetDpiForWindow.restype = wintypes.UINT
         hwnd = user.GetAncestor(window.winfo_id(), 2)
@@ -40,7 +43,7 @@ def read_display(window, anchor=None):
             return None # A native modal dialog is still using this view.
         monitor = (user.MonitorFromPoint(wintypes.POINT(*anchor), 2) if anchor is not None
                    else user.MonitorFromWindow(hwnd, 2))
-        info = Info(); info.size = ctypes.sizeof(info)
+        info = MonitorInfo(); info.cbSize = ctypes.sizeof(info)
         if not monitor or not user.GetMonitorInfoW(monitor, ctypes.byref(info)):
             return None
         if anchor is None:

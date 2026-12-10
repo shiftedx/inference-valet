@@ -1,3 +1,4 @@
+import valet_test_env  # isolates config and state; keep first
 import os
 import pathlib
 import sys
@@ -86,7 +87,7 @@ class GameDetectionTests(unittest.TestCase):
   user.MonitorFromWindow.return_value=456
   user.GetWindowThreadProcessId.side_effect=lambda window,pid:setattr(pid._obj,'value',999) or 1
   def monitor(handle,pointer):
-   rect=pointer._obj.rcMonitor
+   rect=pointer._obj.monitor
    rect.left=-1920;rect.top=0;rect.right=0;rect.bottom=1080
    return 1
   user.GetMonitorInfoW.side_effect=monitor

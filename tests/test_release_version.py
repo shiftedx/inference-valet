@@ -1,3 +1,4 @@
+import valet_test_env  # isolates config and state; keep first
 import importlib.util
 import pathlib
 import tempfile
@@ -27,7 +28,7 @@ class ReleaseTests(unittest.TestCase):
         directory=tempfile.TemporaryDirectory();self.addCleanup(directory.cleanup)
         path=pathlib.Path(directory.name)/'fixture.zip';prefix='inference-valet-'+version+'/'
         with zipfile.ZipFile(path,'w') as z:
-            for name in ['VERSION','README.md','docs/assets/version.svg','ai_capabilities.py','ai_provider.py','ai_dsv41.py','tests/test_capabilities.py']:
+            for name in ['VERSION','README.md','docs/assets/version.svg','ai_capabilities.py','ai_provider.py','backends/dsv41.py','tests/test_capabilities.py']:
                 z.write(ROOT/name,prefix+name)
             for name,value in (extra or {}).items():z.writestr(prefix+name,value)
         return path

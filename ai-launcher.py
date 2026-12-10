@@ -1,4 +1,4 @@
-"""One desktop picker and stop action for the installed Strata server."""
+"""Inference Valet: tray dashboard, verified start/stop and provider for pluggable engines."""
 import argparse,contextlib,json,msvcrt,os,pathlib,queue,secrets,socket,subprocess,sys,threading,time,urllib.error,urllib.request
 import psutil
 from concurrent.futures import ThreadPoolExecutor
@@ -7,10 +7,11 @@ ROOT=pathlib.Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:sys.path.insert(0,str(ROOT))
 from ai_telemetry import Collector,PerformancePanel,THEME,strata_listener
 from ai_widgets import Surface,Button,Switch,ProfileSelect,Tooltip,ui_font
-from ai_idle import Settings,IdlePolicy,GameDetector,idle_seconds,IDLE_MINUTES
+from ai_idle import Settings,IdlePolicy,GameDetector,idle_seconds,IDLE_MINUTES,record_stop,last_stop_ns
 from ai_recovery import RecoveryPolicy,listener_present
 from ai_issues import record_issue,failure_code
-from ai_config import CONFIG,STRATA_ROOT,STRATA_PYTHON,STATE_DIR,WINDOWS_ROOT
+from ai_config import CONFIG,STRATA_ROOT,STRATA_PYTHON,STATE_DIR,WINDOWS_ROOT,api_key
+import backends
 def taskbar_position(monitor,work,size):
  left,top,right,bottom=work;width,height=size;margin=12
  x=right-width-margin;y=bottom-height-margin
@@ -52,14 +53,16 @@ HIDDEN=subprocess.CREATE_NO_WINDOW
 from ai_profiles import ProfileStore
 import ai_ninfer
 PROFILE_STORE=ProfileStore(STRATA,LOGS)
-PROFILES={};PROFILE_NAMES={}
+PROFILES={};PROFILE_NAMES={};PROFILE_ISSUES=[]
 def reload_profiles():
- global PROFILES,PROFILE_NAMES
+ global PROFILES,PROFILE_NAMES,PROFILE_ISSUES
  profiles=PROFILE_STORE.descriptors(PY,CONFIG)
- external=ai_ninfer.descriptors(pathlib.Path(sys.executable).with_name('python.exe'))
- if profiles.keys() & external.keys():raise ValueError('NInfer and Strata profile IDs must be distinct.')
+ # A bad or unknown-engine entry is skipped and reported; it never stops Valet.
+ issues=[];external=ai_ninfer.descriptors(pathlib.Path(sys.executable).with_name('python.exe'),issues)
+ for key in profiles.keys() & external.keys():
+  issues.append(f'{key}: profile ID is also an external profile; config entry ignored');external.pop(key)
  profiles.update(external)
- PROFILES=profiles;PROFILE_NAMES={key:cfg['name'] for key,cfg in profiles.items()}
+ PROFILES=profiles;PROFILE_NAMES={key:cfg['name'] for key,cfg in profiles.items()};PROFILE_ISSUES=issues
 reload_profiles()
 
 def same(a,b):return pathlib.Path(a).resolve()==pathlib.Path(b).resolve()
@@ -91,10 +94,11 @@ def servers():
 def validate_profile(key):
  if key not in PROFILES:raise ValueError('No matching profile. Add a profile JSON under the configured backend profiles directory, then reopen Valet.')
  cfg=PROFILES[key]
- if not pathlib.Path(cfg['command'][0]).is_file():raise ValueError('Strata Python is missing. Check strata_python in config.json.')
- if cfg['engine']!='strata':
+ if not backends.resolve(cfg['engine']).EXTERNAL:
+  if not pathlib.Path(cfg['command'][0]).is_file():raise ValueError("Valet's Python interpreter is missing. Rerun scripts/setup.ps1.")
   ai_ninfer.verify_assets(cfg)
   return cfg
+ if not pathlib.Path(cfg['command'][0]).is_file():raise ValueError('Strata Python is missing. Check strata_python in config.json.')
  from ai_profiles import read_object,validate_arguments,argument,fingerprint
  path=PROFILE_STORE.paths(key)[0]
  if cfg.get('profile_hash') and fingerprint(path)!=cfg['profile_hash']:
@@ -130,17 +134,14 @@ def terminate_verified(p,kind):
   # Re-check the actual process immediately before stopping it; psutil also detects reused PIDs.
   if kind=='ninfer-server':
    owned=ai_ninfer.owned_process()
-   if not owned or owned[0]!=p:raise RuntimeError('NInfer process identity changed; nothing stopped.')
-   if owned[1].get('backend') in ('delta','maya','dsv41','basalt'):
-    for descendant in reversed(p.children(recursive=True)):
-     try:descendant.terminate()
-     except psutil.NoSuchProcess:pass
-  elif classify(p.exe(),p.cmdline())!=kind:raise RuntimeError('Process identity changed; nothing stopped.')
+   if not owned or owned[0]!=p:raise RuntimeError('Engine process identity changed; nothing stopped.')
+   ai_ninfer.stop_owned(p,owned[1]);return
+  if classify(p.exe(),p.cmdline())!=kind:raise RuntimeError('Process identity changed; nothing stopped.')
   p.terminate()
  except psutil.NoSuchProcess:pass
 
 def stop_all(report=lambda _:None):
- LOGS.mkdir(parents=True,exist_ok=True);stamp=LOGS/'last-stop.txt';tmp=stamp.with_suffix('.tmp');tmp.write_text(str(time.monotonic_ns()));tmp.replace(stamp)
+ record_stop(LOGS)
  report('Stopping current AI servers...')
  owned=servers();state=STRATA/'profile-logs/active-profile.json'
  if state.exists() and any(k.startswith('strata-') for p,k in owned):
@@ -169,7 +170,7 @@ def stop_for_games(report=lambda _:None):
   return dict(games=games)
 
 def strata_api_key():
- return str(CONFIG.get('strata_api_key') or os.environ.get('STRATA_API_KEY') or '').strip()
+ return api_key(CONFIG)
 
 def fetch(path):
  key=strata_api_key()
@@ -210,17 +211,19 @@ def start_profile(key,report=lambda _:None,automatic_guard=None,automatic_cancel
    env['STRATA_VALET_ROOT']=str(ROOT)
    if CONFIG.get('on_demand',{}).get('listen_host'):
     env['STRATA_VALET_BIND']=CONFIG['on_demand']['listen_host']
+  backend=backends.resolve(cfg['engine'])
   with log.open('w') as output:
    started=time.monotonic_ns()
-   if cfg['engine']!='strata':env['VALET_NINFER_STARTED']=str(started)
+   if not backend.EXTERNAL:env['VALET_NINFER_STARTED']=str(started)
    proc=subprocess.Popen(cfg['command'],cwd=cfg['cwd'],env=env,stdout=output,stderr=subprocess.STDOUT,creationflags=HIDDEN)
-  if cfg['engine']=='strata':
+  if backend.ON_DEMAND:
    if not automatic_guard:IDLE_SETTINGS.update(last_profile=key)
    if CONFIG.get('on_demand',{}).get('enabled'):IDLE_SETTINGS.update(demand_armed=True)
  report('Loading '+cfg['label']+' ...')
  deadline=time.monotonic()+600;next_game_check=0;load_requested=False
+ def stopped():return last_stop_ns(LOGS)>started
  while time.monotonic()<deadline:
-  if (LOGS/'last-stop.txt').exists() and int((LOGS/'last-stop.txt').read_text())>started:
+  if stopped():
    report('Startup cancelled by Stop AI or a profile switch.');return dict(profile=key,cancelled=True)
   if automatic_cancel and time.monotonic()>=next_game_check:
    next_game_check=time.monotonic()+10
@@ -228,13 +231,13 @@ def start_profile(key,report=lambda _:None,automatic_guard=None,automatic_cancel
    except Exception:cancel=True # If game detection fails during automatic loading, free the GPU.
    if cancel:
     with control_lock():
-     if not (LOGS/'last-stop.txt').exists() or int((LOGS/'last-stop.txt').read_text())<=started:stop_all(report)
+     if not stopped():stop_all(report)
     report('Automatic startup cancelled by game activity.');return dict(profile=key,cancelled=True)
 
   try:
    models=fetch('/v1/models')
    if cfg['model'] in [x['id'] for x in models.get('data',[])]:
-    if cfg['engine']=='strata':
+    if backend.ON_DEMAND:
      status=fetch('/v1/status')
      if CONFIG.get('on_demand',{}).get('enabled') and not status.get('loaded'):
       if automatic_guard:
@@ -244,26 +247,26 @@ def start_profile(key,report=lambda _:None,automatic_guard=None,automatic_cancel
       report('Loading '+cfg['label']+' ...')
       try:load_model()
       except RuntimeError:
-       if (LOGS/'last-stop.txt').exists() and int((LOGS/'last-stop.txt').read_text())>started:
+       if stopped():
         report('Startup cancelled by Stop AI or a profile switch.');return dict(profile=key,cancelled=True)
        raise
       load_requested=True
       continue # Re-read native readiness and re-check cancellation before reporting success.
      if not status.get('loaded') or status['context']['native']!=cfg['context'] or status['concurrency']['serving']!=cfg['slots']:raise ValueError('Still loading')
     fetch('/health')
-    if cfg['engine']!='strata':
+    if not backend.EXTERNAL:
      owned=ai_ninfer.owned_process()
      if not owned or owned[1]['profile']!=key or strata_listener([(owned[0],'ninfer-server')]) is None:raise ValueError('Still loading')
-     if cfg['engine']=='llamacpp':
-      from ai_llamacpp import ready
-      if not ready(cfg,fetch):raise ValueError('Still loading')
-     elif cfg['engine'] in ('delta','maya','dsv41','basalt'):
-      ready=__import__('ai_'+cfg['engine']).ready
-      if not ready(cfg,fetch):raise ValueError('Still loading')
+     if not backend.ready(cfg,fetch):raise ValueError('Still loading')
      IDLE_SETTINGS.update(last_profile=key,demand_armed=False)
     report('Ready: '+cfg['label']+' — http://127.0.0.1:8080');return dict(profile=key,model=cfg['model'],log=str(log))
   except (OSError,ValueError,KeyError):pass
   if proc.poll() is not None:
+   if proc.returncode==ai_ninfer.DEFERRED_EXIT and not backend.EXTERNAL:
+    # Admission refused the load (game, GPU or memory headroom): a deferral, not a failure.
+    lines=[line for line in log.read_text(errors='replace').splitlines() if line.startswith(ai_ninfer.DEFERRED)]
+    reason=lines[-1].removeprefix(ai_ninfer.DEFERRED).strip() if lines else 'admission refused the load'
+    report('Load deferred: '+reason);return dict(profile=key,cancelled=True,deferred=reason)
    if not servers():raise RuntimeError('Startup stopped. '+log.read_text(errors='replace')[-1800:])
    if proc.returncode:raise RuntimeError(log.read_text(errors='replace')[-1800:])
   time.sleep(1)
@@ -379,12 +382,14 @@ def diagnose():
  key=settings['last_profile'];profile=PROFILES.get(key)
  result['auto_load']=dict(enabled=settings['enabled'],profile=key,
     engine=profile['engine'] if profile else None,model=profile['model'] if profile else None,
-    mode='on demand' if profile and profile['engine']=='strata' and CONFIG.get('on_demand',{}).get('enabled') else 'restore when idle',
+    mode='on demand' if profile and backends.resolve(profile['engine']).ON_DEMAND and CONFIG.get('on_demand',{}).get('enabled') else 'restore when idle',
     armed=settings['demand_armed'])
  directory=PROFILE_STORE.root/'profiles'
  result['profile_catalog']=dict(backend_root=str(PROFILE_STORE.root),directory=str(directory),
   directory_exists=directory.is_dir(),count=len(PROFILES),enabled_profiles=CONFIG.get('enabled_profiles'),
   discovery_errors=list(getattr(PROFILE_STORE,'discovery_errors',[])))
+ result['backends']=sorted(backends.load())
+ result['backend_issues']=list(backends.ISSUES)+list(PROFILE_ISSUES)
  try:result['health']=fetch('/health')
  except (OSError,ValueError) as exc:result['health_error']=str(exc)
  for name in ('last-issue','idle-status','recovery-state'):
@@ -628,7 +633,7 @@ class LauncherUI:
   if self.active or not self.keys:return
   key=self.selected_profile()
   if key is None:return
-  if PROFILES[key]['engine']!='strata':
+  if not backends.resolve(PROFILES[key]['engine']).EXTERNAL:
    messagebox.showinfo('Backend profile', 'Edit this backend’s profile in Valet config.json, then reopen Valet.',parent=self.window)
    return
   try:self.profile_editor=ProfileEditor(self.window,PROFILE_STORE,key,self.save_profile,native_window_style,initial_page=initial_page)
@@ -652,12 +657,12 @@ class LauncherUI:
   if self.window.state()=='zoomed':return
   import ctypes
   from ctypes import wintypes
-  class Info(ctypes.Structure):_fields_=[('cbSize',wintypes.DWORD),('monitor',wintypes.RECT),('work',wintypes.RECT),('flags',wintypes.DWORD)]
+  from ai_display import MonitorInfo
   user=ctypes.windll.user32;user.GetParent.restype=wintypes.HWND
   user.MonitorFromWindow.argtypes=[wintypes.HWND,wintypes.DWORD];user.MonitorFromWindow.restype=wintypes.HANDLE
-  user.GetMonitorInfoW.argtypes=[wintypes.HANDLE,ctypes.c_void_p]
+  user.GetMonitorInfoW.argtypes=[wintypes.HANDLE,ctypes.POINTER(MonitorInfo)]
   hwnd=user.GetParent(self.window.winfo_id());monitor=user.MonitorFromWindow(hwnd,2)
-  info=Info();info.cbSize=ctypes.sizeof(info);rect=wintypes.RECT()
+  info=MonitorInfo();info.cbSize=ctypes.sizeof(info);rect=wintypes.RECT()
   if not user.GetMonitorInfoW(monitor,ctypes.byref(info)):return
   user.GetWindowRect(hwnd,ctypes.byref(rect))
   decoration=rect.bottom-rect.top-self.window.winfo_height()
@@ -806,7 +811,7 @@ class LauncherUI:
  def position_popup(self):
   import ctypes
   from ctypes import wintypes
-  class MonitorInfo(ctypes.Structure):_fields_=[('cbSize',wintypes.DWORD),('monitor',wintypes.RECT),('work',wintypes.RECT),('flags',wintypes.DWORD)]
+  from ai_display import MonitorInfo
   user=ctypes.windll.user32
   user.SetThreadDpiAwarenessContext.argtypes=[ctypes.c_void_p];user.SetThreadDpiAwarenessContext.restype=ctypes.c_void_p
   previous=user.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
@@ -814,8 +819,6 @@ class LauncherUI:
    user.MonitorFromPoint.argtypes=[wintypes.POINT,wintypes.DWORD];user.MonitorFromPoint.restype=wintypes.HANDLE
    monitor=user.MonitorFromPoint(wintypes.POINT(*self.popup_monitor_anchor),2)
    info=MonitorInfo();info.cbSize=ctypes.sizeof(info)
-   # ctypes signatures belong to the shared DLL function. The display probe
-   # also uses this API with its own structure type, so bind ours before use.
    user.GetMonitorInfoW.argtypes=[wintypes.HANDLE,ctypes.POINTER(MonitorInfo)]
    if not user.GetMonitorInfoW(wintypes.HANDLE(monitor),ctypes.byref(info)):raise OSError('Cannot read display bounds')
    work=(info.work.left,info.work.top,info.work.right,info.work.bottom)
@@ -892,7 +895,7 @@ class LauncherUI:
   elif 'API recovery' in reason:explanation=reason
   else:explanation=''
   remembered=PROFILES.get(IDLE_SETTINGS.read()['last_profile'])
-  if remembered and self.auto_enabled and (explanation or remembered['engine']!='strata'):
+  if remembered and self.auto_enabled and (explanation or not backends.resolve(remembered['engine']).ON_DEMAND):
    target='Restore target: '+remembered['label']
    explanation=target+(' · '+explanation if explanation else '')
   self.auto_explanation.set(explanation)
@@ -1035,6 +1038,7 @@ class LauncherUI:
     if error:
      self.current=None;self.status.set('Action failed: '+error[:500])
      self.notify_issue(record_issue(failure_code(error),error,action='provider-load'))
+    elif (result or {}).get('deferred'):self.current=None;self.status.set('Load deferred: '+result['deferred'][:500])
     else:self.current=key;self.status.set('Running: '+PROFILE_NAMES[key])
     self.update_controls()
    elif kind=='status':self.status.set(payload);self.update_controls()
@@ -1061,6 +1065,9 @@ class LauncherUI:
     # Samples taken while replacing the listener cannot describe the completed action.
     self.epoch+=1;self.latest_performance={}
     if action=='start':self.recovery_policy.finished()
+    if kind=='done' and (payload[2] or {}).get('deferred'):
+     # Admission deferral: retry restore later without counting a failure.
+     self.idle_policy.deferred(time.monotonic());self.auto_status.set('Auto reload deferred; retrying in a minute')
     if kind=='error':
      issue=record_issue(failure_code(payload[1]),payload[1],action=action)
      self.notify_issue(issue);self.status.set('Action failed: '+payload[1][:500])
@@ -1106,11 +1113,11 @@ class LauncherUI:
    games=['game state unavailable']
   unload_games=GameDetector.running_exact(settings.get('unload_games',[]))
   games=sorted(set(games+unload_games))
-  stamp=LOGS/'last-stop.txt';stop=int(stamp.read_text())/1e9 if stamp.exists() else 0
+  stop=last_stop_ns(LOGS)/1e9
   owned=bool(live) or bool(servers());busy=owned or (bool(self.active) and not ignore_action)
   due,reason=self.idle_policy.decide(time.monotonic(),idle,games,busy,settings['enabled'],profile if profile in PROFILES else None,stop,settings.get('idle_minutes',20))
   recover=False
-  if demand and profile in PROFILES and PROFILES[profile]['engine']=='strata':
+  if demand and profile in PROFILES and backends.resolve(PROFILES[profile]['engine']).ON_DEMAND:
    recover,recovery_reason=self.recovery_policy.decide(time.time(),settings['demand_armed'],owned,listener_present(socket) if not owned else True,games,bool(self.active) and not ignore_action)
    if settings['demand_armed']:due=False
    if not owned and settings['demand_armed']:reason=recovery_reason
@@ -1149,13 +1156,17 @@ class LauncherUI:
   self.refresh_timer=self.window.after(2000 if visible else 10000,self.refresh)
 
 def provider_router(events=None):
- from ai_provider_runtime import ProfileRouter,active_profile
+ from ai_provider_runtime import ProfileRouter,ProfileUnavailable,active_profile
  def active(profiles):return active_profile(profiles,servers,strata_listener,ai_ninfer.owned_process,fetch,STRATA)
  def load(key):
   if events:events.put(('provider-start',key))
   try:
    result=start_profile(key,lambda text:events.put(('status',text)) if events else None)
+   if result.get('deferred'):
+    if events:events.put(('provider-finished',(key,result,None)))
+    raise ProfileUnavailable('model_load_deferred','Valet deferred loading this model because a game or resource limit has priority. Retry later.')
    if result.get('cancelled'):raise RuntimeError('Model startup was cancelled.')
+  except ProfileUnavailable:raise
   except Exception as exc:
    if events:events.put(('provider-finished',(key,None,str(exc))))
    else:record_issue(failure_code(str(exc)),str(exc),action='provider-load')

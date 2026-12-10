@@ -1,3 +1,4 @@
+import valet_test_env  # isolates config and state; keep first
 import json
 import pathlib
 import tempfile
@@ -52,7 +53,8 @@ class CatalogMetadataTests(unittest.TestCase):
         self.assertTrue(info['supports_json_schema'])
 
     def test_basalt_budget_must_fit_the_native_reserve(self):
-        from ai_basalt import validate
+        from backends.basalt import backend
+        validate = backend.validate
         entry = dict(server_python=str(self.root / 'python.exe'), artifact='inkling.basalt',
                      context=81928, slots=3, auth=True,
                      token_budget={'input_tokens': 65536, 'output_tokens': 16384})

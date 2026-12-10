@@ -1,5 +1,5 @@
 """Windows idle reload policy and persistent controls for Inference Valet."""
-import contextlib, ctypes, json, msvcrt, os, pathlib, re, time, winreg
+import ctypes, json, msvcrt, os, pathlib, re, time, winreg
 import psutil
 from ai_issues import write_json
 
@@ -7,6 +7,27 @@ IDLE_MINUTES=(5,10,15,20,25,30)
 
 def restore_minutes(value):
  return value if type(value) is int and value in IDLE_MINUTES else 20
+
+# Stop/switch stamp shared by the dashboard, startup waits and the engine wrapper.
+# time.monotonic_ns() restarts at boot, so the stamp carries the boot time and a
+# stamp from an earlier boot reads as "no stop in this boot" rather than "the future".
+STOP_STAMP='last-stop.txt'
+def record_stop(state_dir):
+ state_dir=pathlib.Path(state_dir);state_dir.mkdir(parents=True,exist_ok=True)
+ stamp=state_dir/STOP_STAMP;tmp=stamp.with_suffix('.tmp')
+ tmp.write_text(json.dumps(dict(boot=psutil.boot_time(),monotonic_ns=time.monotonic_ns())));tmp.replace(stamp)
+def last_stop_ns(state_dir):
+ """Monotonic time of the last Stop in this boot, or 0."""
+ try:raw=(pathlib.Path(state_dir)/STOP_STAMP).read_text().strip()
+ except OSError:return 0
+ try:
+  data=json.loads(raw)
+  if isinstance(data,dict):
+   if abs(float(data['boot'])-psutil.boot_time())>30:return 0
+   value=int(data['monotonic_ns'])
+  else:value=int(data)  # Stamps written before boot tracking: plain monotonic_ns.
+ except (ValueError,TypeError,KeyError):return 0
+ return value if 0<=value<=time.monotonic_ns() else 0
 
 class Settings:
  def __init__(self,path):self.path=pathlib.Path(path)
@@ -55,6 +76,7 @@ class Settings:
 class IdlePolicy:
  def __init__(self,now):self.blocked_at=now;self.had_game=False;self.retry_at=0
  def failed(self,now):self.retry_at=now+300
+ def deferred(self,now,seconds=60):self.retry_at=max(self.retry_at,now+seconds)
  def decide(self,now,idle,games,busy,enabled,profile,last_stop,idle_minutes=20):
   if games:self.blocked_at=now;self.had_game=True
   elif self.had_game:self.blocked_at=now;self.had_game=False
@@ -63,7 +85,6 @@ class IdlePolicy:
   if games:return False,'Auto reload blocked: '+', '.join(games[:3])
   if busy:return False,'Auto reload: model running or action in progress'
   if now<self.retry_at:return False,'Auto reload: retry in '+str(int(self.retry_at-now)+1)+'s'
-  # Ignore timestamps from before a reboot that lie in the future.
   stop=last_stop if 0<=last_stop<=now else 0
   delay=restore_minutes(idle_minutes)*60
   remaining=max(delay-idle,delay-(now-max(self.blocked_at,stop)),0)
@@ -116,8 +137,7 @@ class GameDetector:
  @staticmethod
  def foreground_fullscreen_process():
   from ctypes import wintypes
-  class MonitorInfo(ctypes.Structure):
-   _fields_=[('cbSize',wintypes.DWORD),('rcMonitor',wintypes.RECT),('rcWork',wintypes.RECT),('dwFlags',wintypes.DWORD)]
+  from ai_display import MonitorInfo
   user=ctypes.windll.user32
   # Handles are pointer-sized; default ctypes integer returns truncate on x64.
   user.GetForegroundWindow.restype=wintypes.HWND
@@ -132,7 +152,7 @@ class GameDetector:
   if not user.GetWindowRect(window,ctypes.byref(rect)):return None
   handle=user.MonitorFromWindow(window,2)
   if not handle or not user.GetMonitorInfoW(handle,ctypes.byref(monitor)):return None
-  bounds=monitor.rcMonitor
+  bounds=monitor.monitor
   if not (rect.left<=bounds.left and rect.top<=bounds.top and rect.right>=bounds.right and rect.bottom>=bounds.bottom):return None
   pid=wintypes.DWORD()
   if not user.GetWindowThreadProcessId(window,ctypes.byref(pid)) or not pid.value:return None

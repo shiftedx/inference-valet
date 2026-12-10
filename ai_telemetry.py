@@ -1,15 +1,13 @@
 """Read-only performance sampling and the native AI launcher dashboard."""
-import ctypes,math,socket,subprocess,time
+import math,socket,time
 from collections import deque
 import psutil
-from ai_config import NVIDIA_SMI, CONFIG, STRATA_ROOT
-from ai_gpu import GpuTelemetry,ActivePowerAverage
+from ai_config import CONFIG, STRATA_ROOT, comfyui_url
+import backends
+from ai_gpu import GpuTelemetry,ActivePowerAverage,commit_memory,nvidia_smi
 
 GIB=2**30
-def number(value):
- return value if isinstance(value,(int,float)) and not isinstance(value,bool) and math.isfinite(value) else None
-def ratio(n,d,scale=1):
- return n/d*scale if number(n) is not None and number(d) is not None and d>0 else None
+from backends.base import number,ratio
 def fmt(value,suffix='',digits=1):
  return f'{value:,.{digits}f}{suffix}' if number(value) is not None else '—'
 
@@ -38,69 +36,10 @@ def normalize_strata(metrics):
          'last_at':last.get('time'),'expert_hits':ratio(last.get('hit_rate'),1,100),'pcie_share':ratio(last.get('pcie_share'),1,100),
          'draft_acceptance':ratio(last.get('drafts_accepted'),last.get('drafts_offered'),100),'hardware':metrics.get('hardware') or {}}
 
-def adapt_infernix(metrics):
- """Translate Infernix's JSON telemetry to the panel's shared counters."""
- if metrics.get('schema')!='infernix.telemetry/1':
-  raise ValueError('Unsupported Infernix telemetry schema')
- live=dict(metrics.get('live') or {})
- engine=metrics.get('engine') or {}
- active=live.get('active') or []
- phases={'prefill':'reading','decode':'generating'}
- slots=[]
- for row in active:
-  phase=row.get('phase')
-  read=row.get('processed_tokens') or 0
-  used=(row.get('prompt_tokens') or 0) if phase=='decode' else read
-  slots.append(dict(slot=len(slots),state=phases.get(phase,phase or 'unknown'),
-                    prompt_tokens=used,generated=row.get('output_tokens')))
- live.update(slots=slots,queued=live.get('waiting'),
-             generated=sum(row.get('output_tokens') or 0 for row in active) if active else None)
- reading=[row for row in active if row.get('phase')=='prefill']
- if reading:
-  live.update(prompt_read=sum(row.get('processed_tokens') or 0 for row in reading),
-              prompt_total=sum(row.get('prompt_tokens') or 0 for row in reading))
- requests=[]
- for row in metrics.get('requests') or []:
-  converted=dict(row)
-  # Infernix's hit_rate measures prefix reuse, rather than expert residency.
-  converted['hit_rate']=ratio(row.get('expert_hits'),row.get('expert_lookups'))
-  requests.append(converted)
- return {**metrics,'live':live,'requests':requests}, {
-     'loaded':True,'context':{'native':engine.get('max_context')},
-     'concurrency':{'serving':engine.get('max_concurrency')},
- }
-
-def adapt_ninfer_stats(stats, previous=None):
- """Use interval counter deltas from NInferEZ, which exposes no request history."""
- if stats.get('object')!='ninfer.stats':
-  raise ValueError('Unsupported NInfer stats schema')
- requests=stats.get('requests') or {}
- capacity=stats.get('capacity') or {}
- previous=previous or {}
- current_time=number(stats.get('uptime_seconds'))
- previous_time=number(previous.get('uptime_seconds'))
- elapsed=current_time-previous_time if current_time is not None and previous_time is not None else None
-
- def speed(counter):
-  current=number((stats.get('counters') or {}).get(counter))
-  old=number((previous.get('counters') or {}).get(counter))
-  return ratio(current-old,elapsed) if current is not None and old is not None and current>=old else None
-
- state='generating' if requests.get('decode_ready') else 'reading' if requests.get('prefilling') else 'idle'
- live=dict(state=state,running=requests.get('running'),queued=requests.get('waiting'),
-           decode_ready=requests.get('decode_ready'),tok_s=speed('committed_decode_tokens'),
-           prefill_tok_s_mean=speed('computed_prefill_tokens'))
- return dict(live=live,engine=capacity),dict(
-     loaded=True,context={'native':capacity.get('max_context')},
-     concurrency={'serving':capacity.get('max_concurrency')})
-
-class Perf(ctypes.Structure):
- _fields_=[('cb',ctypes.c_ulong)]+[(k,ctypes.c_size_t) for k in ('CommitTotal','CommitLimit','CommitPeak','PhysicalTotal','PhysicalAvailable','SystemCache','KernelTotal','KernelPaged','KernelNonpaged','PageSize')]+[(k,ctypes.c_ulong) for k in ('HandleCount','ProcessCount','ThreadCount')]
 def host_hardware():
  vm=psutil.virtual_memory();out={'cpu':psutil.cpu_percent(interval=.1),'ram_used':vm.total-vm.available,'ram_total':vm.total,'ram_free_gib':vm.available/GIB}
- perf=Perf();perf.cb=ctypes.sizeof(perf)
- if ctypes.windll.psapi.GetPerformanceInfo(ctypes.byref(perf),perf.cb):
-  out.update(commit_free_gib=(perf.CommitLimit-perf.CommitTotal)*perf.PageSize/GIB,commit_used=perf.CommitTotal*perf.PageSize,commit_total=perf.CommitLimit*perf.PageSize)
+ if commit:=commit_memory():
+  out.update(commit_free_gib=commit['free']/GIB,commit_used=commit['used'],commit_total=commit['total'])
  return out
 
 def strata_listener(processes):
@@ -119,16 +58,20 @@ class Collector:
   self.gpu_probe=gpu_probe if gpu_probe is not None else GpuTelemetry();self.active_power=ActivePowerAverage()
   self.gpu_reading={};self.gpu_checked=float('-inf')
   self.runtime_details=RuntimeDetailsReader(STRATA_ROOT)
-  self.ninfer_sample=None
-  from ai_llamacpp_metrics import History,SlotRates
-  self.llama_history=History();self.llama_rates=SlotRates()
+  self.backend_state={}  # Per-backend sampling state, such as counter baselines.
+ @staticmethod
+ def engine_backend(listener):
+  """Backend of the verified Valet-owned listener, from its ownership record."""
+  from ai_ninfer import owned_process
+  owner=owned_process()
+  return backends.for_record(owner[1]) if owner and owner[0]==listener else None
  def collect(self):return self._collect(True)
  def summary(self):return self._collect(False)
  def _collect(self,detailed):
   from ai_activity import build_activity,read_comfy,read_gpu_processes
   from ai_demand import DEFAULTS
   sampled=time.monotonic();hardware=host_hardware() if detailed else {};out={'state':'no model loaded','slots':[],'live_speed':None,'hardware':hardware};identity=None
-  processes=[];status=None;metrics=None;health=None;verified=False;demand={};listener=None;shared_settings=None;native=False
+  processes=[];status=None;metrics=None;health=None;verified=False;demand={};listener=None;shared_settings=None;native=False;engine=None
   try:
    processes=list(self.servers());identity=tuple(sorted((p.pid,p.create_time()) for p,k in processes))
    # A known script somewhere on the PC does not establish ownership of port 8080.
@@ -141,25 +84,10 @@ class Collector:
     except (OSError,ValueError):pass
     if native:
      try:
-      if listener.name().lower()=='ninfer-serve.exe':
-       stats=self.fetch('/stats')
-       previous=self.ninfer_sample
-       metrics,status=adapt_ninfer_stats(stats,previous[1] if previous and previous[0]==identity else None)
-       self.ninfer_sample=(identity,stats)
-      elif listener.name().lower()=='llama-server.exe':
-       from ai_llamacpp import telemetry
-       props=self.fetch('/props');slots=self.fetch('/slots')
-       rates=self.llama_rates.sample(identity,slots,sampled)
-       metrics,status=telemetry(props,slots,rates,self.llama_history.read((listener.pid,listener.create_time())))
-      elif listener.name().lower() in ('python.exe','pythonw.exe'):
-       metrics=self.fetch('/metrics');status=self.fetch('/v1/status')
-       if status.get('service')=='basalt':
-        from ai_basalt import telemetry
-        metrics=telemetry(metrics,self.fetch('/slots'))
-       if status.get('service')=='maya':
-        slots=self.fetch('/slots')
-        status={**status,'loaded':bool(slots) and health is not None and health.get('unloaded') is False}
-      else:metrics,status=adapt_infernix(self.fetch('/metrics?format=json'))
+      engine=self.engine_backend(listener)
+      if engine:
+       sample=dict(identity=identity,listener=listener,health=health,sampled=sampled,state=self.backend_state.setdefault(engine.NAME,{}))
+       metrics,status=engine.telemetry(self.fetch,sample)
      except (OSError,ValueError):pass
     else:
      try:metrics=self.fetch('/metrics')
@@ -194,32 +122,28 @@ class Collector:
   # Driver telemetry also works when the model is unloaded; never spawn a visible console.
   if detailed and not out.get('hardware',{}).get('gpu_mem_total'):
    try:
-    run=subprocess.run([NVIDIA_SMI,'--id=0','--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,clocks.current.graphics,clocks.current.memory,utilization.memory,power.limit','--format=csv,noheader,nounits'],capture_output=True,text=True,timeout=2,creationflags=subprocess.CREATE_NO_WINDOW)
-    vals=run.stdout.splitlines()[0].split(',')
+    vals=nvidia_smi('--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,clocks.current.graphics,clocks.current.memory,utilization.memory,power.limit').splitlines()[0].split(',')
     for raw,key,multiplier in zip(vals,('gpu_util','gpu_mem_used','gpu_mem_total','gpu_temp','gpu_power','gpu_clock','gpu_memory_clock','gpu_memory_busy','gpu_power_limit'),(1,2**20,2**20,1,1,1,1,1,1)):
      try:value=float(raw.strip())
      except ValueError:continue
      if number(value) is not None and value>=0:hardware[key]=value*multiplier
-   except (OSError,ValueError,IndexError,subprocess.TimeoutExpired):pass
+   except (OSError,ValueError,IndexError):pass
   out['hardware']={**out.get('hardware',{}),**hardware};out.update(sampled=sampled,identity=identity)
   if detailed and sampled-self.gpu_checked>=10:
-   self.gpu_reading=read_gpu_processes(NVIDIA_SMI);self.gpu_checked=sampled
+   self.gpu_reading=read_gpu_processes();self.gpu_checked=sampled
   gpu_reading=self.gpu_reading if sampled-self.gpu_checked<12 else {'available':False,'processes':[]}
   activity=build_activity(status,metrics,demand,out['hardware'],gpu_reading,
                          {p.pid for p,k in processes},verified=verified,health=health,
                          options={**DEFAULTS,**CONFIG.get('on_demand',{})})
-  activity['engine']=({'ninfer-serve.exe':'ninfer','llama-server.exe':'llamacpp','python.exe':'delta','pythonw.exe':'delta'}.get(listener.name().lower(),'infernix')) if native else 'strata' if verified else None
-  if native and verified and listener.name().lower() in ('python.exe','pythonw.exe'):
-   from ai_ninfer import owned_process
-   owner=owned_process()
-   if owner and owner[0]==listener:activity['engine']=owner[1].get('backend')
-  if native and verified:
-   activity['detail']=activity['detail'].replace('Strata',{'ninfer':'NInferEZ','llamacpp':'llama.cpp','delta':'Delta','maya':'Maya','dsv41':'Strata','basalt':'Basalt'}.get(activity['engine'],'Infernix'))
-  activity['comfy']=read_comfy(CONFIG.get('activity',{}).get('comfyui_url'))
+  engine=(engine if native else next((b for b in backends.load().values() if b.EXTERNAL),None)) if verified else None
+  activity['engine']=engine.NAME if engine else None
+  if engine and not engine.EXTERNAL:
+   activity['detail']=activity['detail'].replace('Strata',engine.label_text)
+  activity['comfy']=read_comfy(comfyui_url(CONFIG))
   comfy=activity['comfy']
   # Queue activity alone does not prove GPU use or grant admission priority.
   admission_url=CONFIG.get('on_demand',{}).get('comfyui_url')
-  observed_url=CONFIG.get('activity',{}).get('comfyui_url')
+  observed_url=comfyui_url(CONFIG)
   if comfy.get('state')=='busy' and admission_url and admission_url.rstrip('/')==(observed_url or '').rstrip('/') and status and status.get('loaded') is False:
    activity['blockers'].append('ComfyUI generation has configured admission priority')
    if activity['state']=='unloaded':
@@ -684,7 +608,7 @@ class PerformancePanel:
   self.activity_title_label.configure(wraplength=max(80,width-dot_width-(0 if stacked else marks_width+gap)))
 
  def set_activity_status(self,title,detail,state,engine='strata'):
-  backend={'strata':'Strata','infernix':'Infernix','ninfer':'NInferEZ','llamacpp':'llama.cpp','delta':'Delta','maya':'Maya','dsv41':'Strata','basalt':'Basalt'}.get(engine)
+  backend=backends.get(engine).label_text if engine and backends.get(engine) else None
   self.activity_title.set((backend+' · ' if backend else '')+title);self.activity_note.set(detail)
   self.status_dot.configure(fg=THEME['success'] if state in ('ready','reading','generating') else THEME['warning'] if state in ('blocked','stale','error') else THEME['muted'])
   self.activity_title_label.configure(fg=THEME['error'] if state=='error' else THEME['warning'] if state in ('unavailable','stale','blocked') else THEME['text'])

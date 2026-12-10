@@ -23,17 +23,13 @@ def _count(value):
     return int(value) if value is not None and value == int(value) else None
 
 
-def read_gpu_processes(nvidia_smi):
+def read_gpu_processes():
     """Observe GPU 0 compute processes; names never establish ownership."""
+    from ai_gpu import nvidia_smi
     try:
-        result = subprocess.run([str(nvidia_smi), '--id=0',
-            '--query-compute-apps=pid,process_name,used_gpu_memory',
-            '--format=csv,noheader,nounits'], capture_output=True, text=True,
-            timeout=2, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-        if result.returncode:
-            raise ValueError('query failed')
+        output = nvidia_smi('--query-compute-apps=pid,process_name,used_gpu_memory')
         processes = []
-        for row in csv.reader(io.StringIO(result.stdout)):
+        for row in csv.reader(io.StringIO(output)):
             if not row:
                 continue
             if len(row) != 3:
