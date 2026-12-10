@@ -35,6 +35,21 @@ class PolicyTests(unittest.TestCase):
         self.assertIn('unknown', self.guard.load_reason())
         self.gpu.assert_not_called()
 
+    def test_diagnostic_snapshot_distinguishes_game_unknown_and_cooldown(self):
+        self.guard.sample()
+        self.assertEqual(self.guard.admission_snapshot()['reason'],'clear')
+        self.detector.running.return_value=['private-game-name.exe'];self.guard.sample()
+        self.assertEqual(self.guard.admission_snapshot()['reason'],'game_detected')
+        self.assertNotIn('private-game',json.dumps(self.guard.admission_snapshot()))
+        self.detector.running.return_value=[];self.now+=1;self.guard.sample()
+        self.assertEqual(self.guard.admission_snapshot()['reason'],'gaming_cooldown')
+        self.detector.running.side_effect=OSError('private-error');self.guard.sample()
+        self.assertEqual(self.guard.admission_snapshot()['reason'],'game_state_unknown')
+        self.assertNotIn('private-error',json.dumps(self.guard.admission_snapshot()))
+        self.guard.reason='Game state unknown: Cannot inspect interactive process: private-process'
+        self.assertEqual(self.guard.admission_snapshot()['inspection_failure_stage'],'interactive_process')
+        self.assertNotIn('private-process',json.dumps(self.guard.admission_snapshot()))
+
     def test_idle_gpu_never_overrides_active_windowed_game(self):
         self.detector.running.return_value = ['game.exe']
         self.assertIn('Gaming busy', self.guard.load_reason())
@@ -107,10 +122,10 @@ class NativeHTTPTests(unittest.TestCase):
         self.addCleanup(self.http.server_close); self.addCleanup(self.http.shutdown)
         self.url = 'http://127.0.0.1:' + str(self.http.server_address[1])
 
-    def post(self, model='test', stream=False):
+    def post(self, model='test', stream=False, headers=None):
         req = urllib.request.Request(self.url+'/v1/chat/completions',
               data=json.dumps(dict(model=model,messages=[dict(role='user',content='Hi')],max_tokens=10,stream=stream)).encode(),
-              headers={'Content-Type':'application/json'})
+              headers={'Content-Type':'application/json', **(headers or {})})
         try:
             with urllib.request.urlopen(req, timeout=5) as r:return r.status,r.read().decode()
         except urllib.error.HTTPError as e:return e.code,e.read().decode()
@@ -183,6 +198,19 @@ class NativeHTTPTests(unittest.TestCase):
         finally:
             barrier.set()
             for t in threads:t.join(3)
+
+    def test_unknown_admission_503_has_safe_persistent_diagnostics(self):
+        self.detector.running.side_effect=OSError('private-process-or-credential')
+        self.guard.sample()
+        code,body=self.post(self.svc.model,headers={'X-Valet-Request-ID':'a'*32})
+        self.assertEqual(code,503);self.assertIn('gaming_busy',body)
+        events=list((demand.STATE_DIR/'issues').glob('*.json'))
+        event=json.loads(events[-1].read_text())
+        self.assertEqual(event['code'],'backend_service_failure')
+        self.assertEqual(event['details']['reason'],'game_state_unknown')
+        self.assertEqual(event['details']['request_id'],'a'*32)
+        self.assertTrue(event['details']['admission']['unknown'])
+        self.assertNotIn('private-process-or-credential',json.dumps(event))
 
     def test_game_grace_cancels_sse_explicitly(self):
         started=threading.Event()

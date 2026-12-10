@@ -25,7 +25,7 @@ class Backend(BaseHTTPRequestHandler):
         else:
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(b'{"model":"native","choices":[]}')
+            self.wfile.write(b'{"model":"native","choices":[{"message":{"role":"assistant","content":"fixture"},"finish_reason":"stop"}]}')
 
 
 class ProviderTests(unittest.TestCase):
@@ -79,6 +79,24 @@ class ProviderTests(unittest.TestCase):
             self.assertEqual(forwarded,{**body,'model':self.profiles[key]['model']})
             if streaming:self.assertIn(('"model": "'+key+'"').encode(),data)
             else:self.assertEqual(json.loads(data)['model'],key)
+
+
+    def test_basalt_profile_budget_is_the_forwarded_default(self):
+        key = 'coding-128k'
+        self.profiles[key].update(engine='basalt', default_max_output_tokens=16384)
+        for path, fields, limit in (
+            ('/chat/completions', {'messages': []}, 'max_completion_tokens'),
+            ('/responses', {'input': 'Return text'}, 'max_output_tokens'),
+        ):
+            body = {'model': key, **fields}
+            self.request(path, body)
+            self.assertEqual(self.backend.requests[-1][2][limit], 16384)
+            self.request(path, {**body, limit: 4096})
+            self.assertEqual(self.backend.requests[-1][2][limit], 4096)
+        self.request('/chat/completions', {'model': key, 'messages': [], 'max_tokens': 2048})
+        forwarded = self.backend.requests[-1][2]
+        self.assertEqual(forwarded['max_tokens'], 2048)
+        self.assertNotIn('max_completion_tokens', forwarded)
 
 
     def test_chat_response_format_reaches_backend_unchanged(self):

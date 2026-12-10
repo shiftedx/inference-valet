@@ -7,6 +7,7 @@ from collections import deque
 
 import psutil
 
+from ai_basalt import CONTEXT_RESERVE, DEFAULT_OUTPUT_TOKENS, vision_enabled
 from ai_profiles import read_object
 from ai_capabilities import capabilities
 
@@ -37,7 +38,7 @@ def catalog(profiles, store):
         item = dict(profile)
         context = profile["context"]
         strata = profile["engine"] == "strata"
-        reserve = 8 if strata else 0
+        reserve = CONTEXT_RESERVE if profile["engine"] == "basalt" else 8 if strata else 0
         ceiling = max(0, context - reserve)
         item.update(kv_shared=not strata, kv_cache_tokens=None,
                     kv_cache_tokens_per_slot=context if strata else None,
@@ -49,8 +50,18 @@ def catalog(profiles, store):
                 path, _, _ = store.paths(key)
                 source = read_object(path)
                 vision = source.get("vision")
-                item["supports_vision"] = ("--vision" in source.get("args", [])
-                    and isinstance(vision, dict) and all(vision.get(field) for field in ("exe", "mmproj", "model")))
+                args = source.get("args", [])
+                if "--vision" in args:
+                    exe = pathlib.PureWindowsPath(str(source.get("exe", ""))).name.lower()
+                    if exe.startswith("strata-inkling") or source.get("arch") == "inkling2_loop":
+                        index = args.index("--vision") + 1
+                        if index < len(args):
+                            shard = pathlib.Path(args[index])
+                            cwd = pathlib.Path(source.get("cwd") or path.parent)
+                            item["supports_vision"] = (cwd / shard).is_file()
+                    else:
+                        item["supports_vision"] = isinstance(vision, dict) and all(
+                            vision.get(field) for field in ("exe", "mmproj", "model"))
             except (OSError, ValueError, TypeError):
                 pass
             # Logical live-session KV capacity, not GPU residency or parked history.
@@ -75,6 +86,15 @@ def catalog(profiles, store):
                             kv_cache_tokens_per_slot=context, supports_vision=False)
                 limit = option(args, '--n-predict')
                 item['default_max_output_tokens'] = min(limit, ceiling) if limit else None
+            elif profile['engine'] == 'basalt':
+                item['supports_vision'] = vision_enabled(profile)
+                budget = profile['basalt'].get('token_budget')
+                output_default = budget['output_tokens'] if budget else DEFAULT_OUTPUT_TOKENS
+                item.update(kv_shared=False, kv_cache_tokens=context * profile['slots'],
+                            kv_cache_tokens_per_slot=context, default_max_output_tokens=min(output_default, ceiling))
+                if budget:
+                    item.update(recommended_max_input_tokens=budget['input_tokens'],
+                                recommended_max_output_tokens=budget['output_tokens'])
             elif profile['engine'] in ('delta','maya','dsv41'):
                 item.update(kv_shared=False,kv_cache_tokens=context,kv_cache_tokens_per_slot=context,
                             default_max_output_tokens=min(32768,ceiling))
@@ -140,10 +160,10 @@ def loaded_profile(profiles, processes, listener_for, native_owner, fetch, strat
                     return None
                 engine = dict(max_context=profile['context'], max_concurrency=profile['slots'])
                 matching_schema = True
-            elif profile['engine'] in ('delta','maya','dsv41'):
+            elif profile['engine'] in ('delta','maya','dsv41','basalt'):
                 adapter=__import__('ai_'+profile['engine']);matching_profile,ready=adapter.matching_profile,adapter.ready
                 if not matching_profile(native[1],profile,command) or not ready(profile,fetch):return None
-                engine=dict(max_context=profile['context'],max_concurrency=1)
+                engine=dict(max_context=profile['context'],max_concurrency=profile['slots'])
                 matching_schema=True
             else:
                 tail = command[command.index("--model-id") + 2:]
@@ -157,7 +177,7 @@ def loaded_profile(profiles, processes, listener_for, native_owner, fetch, strat
                 models = fetch("/v1/models")
                 matching_model = any(row.get("id") == profile["model"] for row in models.get("data", []))
                 matching_schema = stats.get("object") == "ninfer.stats" and matching_model
-            elif profile['engine'] not in ('llamacpp','delta','maya','dsv41'):
+            elif profile['engine'] not in ('llamacpp','delta','maya','dsv41','basalt'):
                 metrics = fetch("/metrics?format=json")
                 engine = metrics.get("engine") or {}
                 matching_schema = (metrics.get("schema") == "infernix.telemetry/1"

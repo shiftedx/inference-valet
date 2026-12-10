@@ -4,14 +4,17 @@ import math
 import os
 import psutil
 import pathlib
+import re
 import subprocess
 import threading
 import time
 import urllib.request
+import uuid
 
 from ai_config import CONFIG, NVIDIA_SMI, STATE_DIR, STRATA_ROOT
 from ai_idle import GameDetector, Settings
 from ai_issues import record_issue, failure_code
+from ai_http_diagnostics import error_reason
 
 DEFAULTS = dict(poll_seconds=1, grace_seconds=5, cooldown_seconds=30,
                 max_pending=8, request_timeout_seconds=600, load_timeout_seconds=300,
@@ -80,6 +83,24 @@ class Guard:
             if self.unknown or self.games: return self.reason
             if self.clock() < self.safe_after: return 'Gaming cooldown; retry shortly'
         return None
+
+    def admission_snapshot(self):
+        """Counts and fixed reasons; no process names, paths or inspection errors."""
+        with self.lock:
+            reason = ('game_state_unknown' if self.unknown else 'game_detected' if self.games
+                      else 'gaming_cooldown' if self.clock() < self.safe_after else 'clear')
+            check = 'unknown'
+            for fragment, stage in (('Cannot inspect interactive process', 'interactive_process'),
+                                    ('Cannot inspect current session', 'current_session'),
+                                    ('Cannot enumerate interactive processes', 'interactive_enumeration'),
+                                    ('Cannot check fullscreen activity', 'fullscreen_state'),
+                                    ('Guard unavailable', 'monitor')):
+                if fragment in self.reason:
+                    check = stage
+                    break
+            return dict(reason=reason, detected_game_count=len(self.games), unknown=self.unknown,
+                        inspection_failure_stage=check if self.unknown else None,
+                        cooldown_seconds=round(max(0, self.safe_after-self.clock()), 3))
 
     def load_reason(self):
         self.sample()
@@ -260,11 +281,33 @@ def install(server, guard=None):
         threading.Thread(target=monitor, daemon=True).start()
 
         class Handler(base):
+            def _json(self, code, obj, headers=None, retry_after=None):
+                if code >= 500:
+                    try:
+                        path = self.path.split('?')[0].rstrip('/')
+                        # Only fixed supported endpoints; arbitrary URLs never reach logs.
+                        if path in paths:
+                            admission = guard.admission_snapshot()
+                            reason = error_reason(obj)
+                            if reason == 'gaming_busy':
+                                reason = admission['reason'] if admission['reason'] != 'clear' else 'admission_changed'
+                            with mutex: active_count = len(active)
+                            record_issue('backend_service_failure', 'Managed backend rejected an inference request.',
+                                request_id=getattr(self, 'valet_request_id', None), endpoint=path,
+                                status=code, reason=reason, admission=admission,
+                                active_requests=active_count, pending_limit=int(guard.options['max_pending']),
+                                ram_available_bytes=psutil.virtual_memory().available)
+                    except Exception:
+                        pass
+                return super()._json(code, obj, headers=headers, retry_after=retry_after)
+
             def do_POST(self):
                 path = self.path.split('?')[0].rstrip('/')
                 if path not in paths: return super().do_POST()
                 # Preserve the native authentication / foreign-origin checks before admission.
                 if not self._authorized() or (path.startswith('/v1/') and self._foreign_page()): return
+                upstream_id = self.headers.get('X-Valet-Request-ID', '')
+                self.valet_request_id = upstream_id if re.fullmatch('[0-9a-f]{32}', upstream_id) else uuid.uuid4().hex
                 reason = guard.admission()
                 acquired = False if reason else pending.acquire(blocking=False)
                 if reason or not acquired:

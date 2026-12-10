@@ -6,7 +6,7 @@ import subprocess
 import time
 
 
-RESPONSES_BACKENDS = {'strata', 'infernix', 'llamacpp', 'delta', 'maya', 'dsv41'}
+RESPONSES_BACKENDS = {'strata', 'infernix', 'llamacpp', 'delta', 'maya', 'dsv41', 'basalt'}
 
 
 @functools.lru_cache(maxsize=32)
@@ -45,7 +45,7 @@ def validator_available(profile):
 
 def capabilities(profile):
     engine = profile['engine']
-    grammar = engine in ('infernix', 'llamacpp')
+    grammar = engine in ('infernix', 'llamacpp', 'basalt')
     validated = engine in ('strata', 'dsv41', 'maya')
     schema = True if grammar else validator_available(profile) if validated else None
     formats = ['json_object', 'json_schema'] if grammar or validated else []
@@ -53,6 +53,7 @@ def capabilities(profile):
     if formats and engine in RESPONSES_BACKENDS:
         endpoints['/v1/responses'] = 'text.format'
     return dict(
+        supports_tool_calling=True if engine in ('basalt', 'infernix', 'llamacpp', 'strata') else None,
         supports_json_mode=bool(formats),
         supports_json_schema=schema if formats else None,
         supports_structured_outputs=schema if formats else None,

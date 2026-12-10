@@ -124,3 +124,15 @@ Use isolated `AI_PROFILES_CONFIG` and `state_dir` paths. Core tests use temporar
 ## Opt-in game unload targets
 
 `unload_games` in the local idle settings accepts explicit game executable paths. Only a verified exact path match triggers an owned-model unload; a matching process name in another folder does not. The default list is empty. Existing game detection, game-priority admission and manual Unload remain independent of this opt-in list. Do not publish your local settings or executable paths.
+
+## Inference failures
+
+Valet records routing and backend HTTP 5xx failures as bounded local events in the configured state directory's `issues/` folder (newest 100 events). `provider_service_failure` includes the `X-Request-ID` returned to the client, configured profile/backend, failure origin, a fixed reason code, body byte counts, elapsed/admission timing and provider queue counts. The managed Strata wrapper records `backend_service_failure` using the same Valet request ID. Direct backend requests receive a generated diagnostic ID.
+
+For `gaming_busy`, the native event distinguishes `game_detected`, `game_state_unknown` and `gaming_cooldown`. Unknown inspection records a fixed failure stage; process names and paths are omitted. Available RAM and pending counts help distinguish admission pressure from a startup failure. Admission limits, game protection, retry headers, backend errors and streams retain their behavior.
+
+Prompts, images, tool arguments, authorization headers, credentials, raw exception text and backend error messages are not retained by these events. Unrecognized backend errors use a fixed fallback reason. Diagnostic/storage failures never change the inference response. Changes take effect only after restarting Valet and, for the managed admission wrapper, the backend; do not restart an active session to collect diagnostics.
+
+`provider_response_anomaly` records successful HTTP responses that contain only reasoning, no visible output/tools, a backend error event, or an incomplete stream. Counts include visible/reasoning/refusal characters, tool starts (bounded), fixed finish labels, terminal-marker presence, upstream byte counts and malformed events. Interrupted streams distinguish upstream reads from client writes. No text, tool names/arguments, images, raw exception messages or credentials are retained. Valid tool-only and refusal replies are not classified as empty. Diagnostics preserve response bodies and streaming behavior; they never retry inference themselves.
+
+Strata's optional `reasoning_close_retry` belongs to its external profile. It closes an unfinished thinking block and continues at most once using the remaining output budget. It cannot repair every empty reply, and should be validated with tool calls before enabling. A complete call waiting inside reasoning must be returned to the client without generating an additional answer. Avoid automatic retries at both layers unless their combined limit is intentional.

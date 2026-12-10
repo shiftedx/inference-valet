@@ -1,0 +1,14 @@
+stages:
+  - test
+
+windows-tests:
+  stage: test
+  tags:
+    - windows
+  script:
+    - py -3 -m venv .venv
+    - .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+    - '$env:AI_PROFILES_CONFIG = Join-Path $env:CI_PROJECT_DIR ".test-config.json"'
+    - '@{strata_root=(Join-Path $env:CI_PROJECT_DIR ".test-external-strata");state_dir=(Join-Path $env:CI_PROJECT_DIR ".test-state");on_demand=@{enabled=$true}} | ConvertTo-Json | Set-Content -LiteralPath $env:AI_PROFILES_CONFIG'
+    - .\.venv\Scripts\python.exe -m unittest discover -s tests -v
+    - .\.venv\Scripts\python.exe ai-launcher.py --check-ui

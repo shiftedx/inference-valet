@@ -153,6 +153,9 @@ class Collector:
        metrics,status=telemetry(props,slots,rates,self.llama_history.read((listener.pid,listener.create_time())))
       elif listener.name().lower() in ('python.exe','pythonw.exe'):
        metrics=self.fetch('/metrics');status=self.fetch('/v1/status')
+       if status.get('service')=='basalt':
+        from ai_basalt import telemetry
+        metrics=telemetry(metrics,self.fetch('/slots'))
        if status.get('service')=='maya':
         slots=self.fetch('/slots')
         status={**status,'loaded':bool(slots) and health is not None and health.get('unloaded') is False}
@@ -211,7 +214,7 @@ class Collector:
    owner=owned_process()
    if owner and owner[0]==listener:activity['engine']=owner[1].get('backend')
   if native and verified:
-   activity['detail']=activity['detail'].replace('Strata',{'ninfer':'NInferEZ','llamacpp':'llama.cpp','delta':'Delta','maya':'Maya','dsv41':'Strata'}.get(activity['engine'],'Infernix'))
+   activity['detail']=activity['detail'].replace('Strata',{'ninfer':'NInferEZ','llamacpp':'llama.cpp','delta':'Delta','maya':'Maya','dsv41':'Strata','basalt':'Basalt'}.get(activity['engine'],'Infernix'))
   activity['comfy']=read_comfy(CONFIG.get('activity',{}).get('comfyui_url'))
   comfy=activity['comfy']
   # Queue activity alone does not prove GPU use or grant admission priority.
@@ -681,7 +684,7 @@ class PerformancePanel:
   self.activity_title_label.configure(wraplength=max(80,width-dot_width-(0 if stacked else marks_width+gap)))
 
  def set_activity_status(self,title,detail,state,engine='strata'):
-  backend={'strata':'Strata','infernix':'Infernix','ninfer':'NInferEZ','llamacpp':'llama.cpp','delta':'Delta','maya':'Maya','dsv41':'Strata'}.get(engine)
+  backend={'strata':'Strata','infernix':'Infernix','ninfer':'NInferEZ','llamacpp':'llama.cpp','delta':'Delta','maya':'Maya','dsv41':'Strata','basalt':'Basalt'}.get(engine)
   self.activity_title.set((backend+' · ' if backend else '')+title);self.activity_note.set(detail)
   self.status_dot.configure(fg=THEME['success'] if state in ('ready','reading','generating') else THEME['warning'] if state in ('blocked','stale','error') else THEME['muted'])
   self.activity_title_label.configure(fg=THEME['error'] if state=='error' else THEME['warning'] if state in ('unavailable','stale','blocked') else THEME['text'])

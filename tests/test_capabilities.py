@@ -9,10 +9,13 @@ from ai_provider_runtime import catalog
 
 class CapabilitiesTests(unittest.TestCase):
     def profile(self, engine):
-        return dict(engine=engine, label='Fixture', model='fixture', context=65536, slots=1, args=[])
+        profile = dict(engine=engine, label='Fixture', model='fixture', context=65536, slots=1, args=[])
+        if engine == 'basalt':
+            profile['basalt'] = {'model_settings': {}}
+        return profile
 
     def test_grammar_backends_advertise_constraints_and_schema_subset(self):
-        for engine in ('infernix', 'llamacpp'):
+        for engine in ('infernix', 'llamacpp', 'basalt'):
             with self.subTest(engine=engine):
                 info=model_info('fixture',catalog({'fixture':self.profile(engine)},None)['fixture'])
                 self.assertTrue(info['supports_structured_outputs'])

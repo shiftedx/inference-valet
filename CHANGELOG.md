@@ -1,5 +1,11 @@
 # Changes
 
+## Unreleased
+
+- Add Basalt engine profiles (`engine: basalt`) with model/engine settings, control vectors, staged prefill and per-profile token budgets.
+- Publish recommended input/output budgets separately from hard limits in model discovery.
+- Record privacy-safe routing and backend service failures; diagnose empty inference output and interrupted streams.
+
 ## 0.7.0
 
 - Advertise JSON/schema formats, enforcement method, schema-validator availability, stream buffering, and separate strict tool-call guarantees per backend.

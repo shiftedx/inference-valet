@@ -27,7 +27,7 @@ def descriptors(python):
         if not engine.is_absolute() or not model_file.is_absolute():
             raise ValueError("NInfer profiles require absolute executable and artifact paths")
         backend = entry.get("engine", "ninfer")
-        expected = {"ninfer": "ninfer-serve.exe", "infernix": "infernix-serve.exe", "llamacpp": "llama-server.exe", "delta":"ds41_generate.exe", "maya":"maya-ds4.exe", "dsv41":"strata-dsv41.exe"}
+        expected = {"ninfer": "ninfer-serve.exe", "infernix": "infernix-serve.exe", "llamacpp": "llama-server.exe", "delta":"ds41_generate.exe", "maya":"maya-ds4.exe", "dsv41":"strata-dsv41.exe", "basalt":"basalt.exe"}
         if backend not in expected or engine.name.lower() != expected[backend]:
             raise ValueError("NInfer profiles require a matching native serve executable")
         if backend == "ninfer" and entry.get("auth"):
@@ -39,6 +39,9 @@ def descriptors(python):
         if backend in ('delta','maya','dsv41'):
             validate=__import__('ai_'+backend).validate
             validate(entry)
+        if backend == "basalt":
+            from ai_basalt import validate
+            validate(entry)
         if backend == "llamacpp":
             from ai_llamacpp import validate
             validate(args)
@@ -49,7 +52,7 @@ def descriptors(python):
                 for arg in args):
             raise ValueError("NInfer extra args must not override listener, context, or slots")
         label = profile_name(entry["label"], context, slots)
-        if slots > 1:
+        if slots > 1 and backend != "basalt":
             window = f"{context // 1024}K" if context % 1024 == 0 else f"{context:,}"
             label = f'{entry["label"]} · {slots} slots · {window} request limit'
         profiles[key] = dict(label=label, name=label, profile=key, engine=backend,
@@ -60,6 +63,9 @@ def descriptors(python):
             profiles[key][backend]={name:entry[name] for name in ('server_python','server_script','tokenizer')}
             if backend in ('maya','dsv41'):profiles[key][backend]['pack']=entry['pack']
             profiles[key][backend]['env']=dict(entry.get('env',{}))
+        if backend == "basalt":
+            from ai_basalt import settings
+            profiles[key]["basalt"] = settings(entry)
     return profiles
 
 
@@ -67,7 +73,7 @@ def verify_assets(profile):
     for key in ("exe", "artifact"):
         if not profile[key].is_file():
             raise ValueError(f"Missing NInfer {key}: {profile[key]}")
-    if profile['engine'] in ('delta','maya','dsv41'):
+    if profile['engine'] in ('delta','maya','dsv41','basalt'):
         verify_delta=__import__('ai_'+profile['engine']).verify_assets
         verify_delta(profile)
     if profile['engine'] == 'llamacpp':
@@ -103,7 +109,7 @@ def owned_process():
         if pathlib.Path(process.exe()).resolve() != pathlib.Path(record["exe"]).resolve():
             return None
         command = process.cmdline()
-        if record.get('backend') in ('delta','maya','dsv41'):
+        if record.get('backend') in ('delta','maya','dsv41','basalt'):
             matching_record=__import__('ai_'+record['backend']).matching_record
             return (process,record) if matching_record(record,command) else None
         index = 1
@@ -151,11 +157,16 @@ def run(key):
     child = None
     record = None
     try:
-        if profile['engine'] in ('delta','maya','dsv41'):
+        if profile['engine'] in ('delta','maya','dsv41','basalt'):
             launch=__import__('ai_'+profile['engine']).launch
             command,runtime_file,overrides=launch(profile,STATE_DIR)
             os.environ.update(overrides)
-        if CONFIG["ninfer_profiles"][key].get("auth"):
+        if profile["engine"] == "basalt":
+            secret = str(CONFIG.get("strata_api_key") or os.environ.get("STRATA_API_KEY") or "").strip()
+            if not secret:
+                raise ValueError("Basalt API authentication requires a Valet API token")
+            os.environ["STRATA_API_KEY"] = secret
+        elif CONFIG["ninfer_profiles"][key].get("auth"):
             secret = str(CONFIG.get("strata_api_key") or os.environ.get("STRATA_API_KEY") or "").strip()
             if not secret:
                 raise ValueError("NInfer API authentication requires a Valet API token")
@@ -176,7 +187,7 @@ def run(key):
         process = psutil.Process(child.pid)
         record = dict(pid=child.pid, created=process.create_time(), profile=key,
                       exe=str(profile["exe"]), artifact=str(profile["artifact"]))
-        if profile['engine'] in ('delta','maya','dsv41'):
+        if profile['engine'] in ('delta','maya','dsv41','basalt'):
             fingerprint=__import__('ai_'+profile['engine']).fingerprint
             import hashlib
             record.update(backend=profile['engine'],exe=process.exe(),engine_exe=str(profile['exe']),command=process.cmdline(),
@@ -206,7 +217,7 @@ def run(key):
         return child.returncode
     finally:
         if child is not None and child.poll() is None:
-            if profile['engine'] in ('delta','maya','dsv41'):
+            if profile['engine'] in ('delta','maya','dsv41','basalt'):
                 try:
                     for descendant in reversed(psutil.Process(child.pid).children(recursive=True)):
                         try:descendant.terminate()

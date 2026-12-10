@@ -34,6 +34,41 @@ class CatalogMetadataTests(unittest.TestCase):
         self.assertTrue(info['loaded'])
         self.assertEqual(self.native['args'][1], '262144')
 
+    def test_basalt_publishes_recommended_budgets_as_distinct_from_limits(self):
+        profile = dict(label='Three agents', engine='basalt', model='inkling', context=163848, slots=3,
+                       basalt={'model_settings': {'vision': 'dynamic'},
+                               'token_budget': {'input_tokens': 131072, 'output_tokens': 32768}})
+        info = model_info('inkling', catalog({'inkling': profile}, self.store)['inkling'])
+        self.assertEqual(info['recommended_max_input_tokens'], 131072)
+        self.assertEqual(info['recommended_max_output_tokens'], 32768)
+        self.assertEqual(info['default_max_output_tokens'], 32768)
+        self.assertEqual(info['max_output_tokens'], 163840)
+        self.assertEqual(info['context_reserved_tokens'], 8)
+        self.assertEqual(info['kv_cache_tokens'], 3 * 163848)
+        self.assertEqual(info['kv_cache_tokens_per_slot'], 163848)
+        self.assertFalse(info['kv_shared'])
+        self.assertTrue(info['supports_vision'])
+        self.assertTrue(info['supports_tool_calling'])
+        self.assertTrue(info['supports_json_schema'])
+
+    def test_basalt_budget_must_fit_the_native_reserve(self):
+        from ai_basalt import validate
+        entry = dict(server_python=str(self.root / 'python.exe'), artifact='inkling.basalt',
+                     context=81928, slots=3, auth=True,
+                     token_budget={'input_tokens': 65536, 'output_tokens': 16384})
+        validate(entry)
+        for budget in (dict(input_tokens=65537, output_tokens=16384), dict(input_tokens=True, output_tokens=16384),
+                       dict(input_tokens=65536), [65536, 16384]):
+            with self.subTest(budget=budget), self.assertRaises(ValueError):
+                validate(dict(entry, token_budget=budget))
+
+    def test_basalt_legacy_defaults_and_window_are_preserved(self):
+        profile = dict(label='Inkling', engine='basalt', model='inkling', context=16384, slots=1,
+                       basalt={'model_settings': {}})
+        info = model_info('inkling', catalog({'inkling': profile}, self.store)['inkling'])
+        self.assertEqual(info['default_max_output_tokens'], 16384 - 8)
+        self.assertNotIn('recommended_max_input_tokens', info)
+
     def test_strata_independent_slots_and_output_defaults(self):
         path, shared, _ = self.store.paths('s')
         path.write_text(json.dumps({'max_tokens': 65536}))
@@ -95,6 +130,20 @@ class CatalogMetadataTests(unittest.TestCase):
                 self.assertEqual(info['input_modalities'], ['text', 'image'] if expected else ['text'])
         path.write_text('{broken', encoding='utf-8')
         self.assertFalse(catalog({'s': self.strata}, self.store)['s']['supports_vision'])
+
+
+    def test_strata_inkling_vision_uses_native_shard(self):
+        config, _, _ = self.store.paths('s')
+        shard = self.root / 'vision.strata'
+        shard.touch()
+        for args, expected in ((['--vision', str(shard)], True),
+                               (['--vision', 'missing.strata'], False),
+                               (['--vision'], False), ([], False)):
+            with self.subTest(args=args):
+                config.write_text(json.dumps({'exe': 'strata-inkling.exe', 'args': args}), encoding='utf-8')
+                info = model_info('s', catalog({'s': self.strata}, self.store)['s'])
+                self.assertEqual(info['supports_vision'], expected)
+                self.assertEqual(info['input_modalities'], ['text', 'image'] if expected else ['text'])
 
 
 class LoadedProfileTests(unittest.TestCase):

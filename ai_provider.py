@@ -9,8 +9,10 @@ from ai_issues import record_issue
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlsplit
 
+from ai_basalt import DEFAULT_OUTPUT_TOKENS
 from ai_provider_runtime import ProfileRouter, ProfileUnavailable
 from ai_capabilities import RESPONSES_BACKENDS
+from ai_http_diagnostics import error_reason, ResponseShape
 
 PORT = 8079
 BACKEND_PORT = 8080
@@ -37,6 +39,7 @@ def model_info(key, profile, loaded=False):
     for field in ("kv_cache_tokens", "kv_shared", "kv_cache_tokens_per_slot",
                   "default_max_output_tokens", "max_output_tokens",
                   "output_tokens_share_context", "context_reserved_tokens",
+                  "recommended_max_input_tokens", "recommended_max_output_tokens", "supports_tool_calling",
                   "supports_vision", "input_modalities", "supports_json_mode",
                   "supports_json_schema", "supports_structured_outputs", "structured_output", "tool_calling"):
         if field in profile:
@@ -101,6 +104,8 @@ def make_server(key, profiles, active_profile, port=PORT, backend_port=BACKEND_P
             self.wfile.write(data)
 
         def error(self, status, message, code, param=None):
+            if status >= 500:
+                self.note_failure(status, 'valet', code)
             if self.anthropic():
                 kind = {401: "authentication_error", 403: "permission_error",
                         404: "not_found_error", 413: "request_too_large",
@@ -111,6 +116,26 @@ def make_server(key, profiles, active_profile, port=PORT, backend_port=BACKEND_P
             kind = {401: "authentication_error", 502: "server_error", 503: "server_error"}.get(
                 status, "invalid_request_error")
             self.send_json(status, {"error": dict(message=message, type=kind, code=code, param=param)})
+
+        def note_failure(self, status, origin, reason):
+            self.note_diagnostic('provider_service_failure', 'Inference service could not answer a request.',status,origin,reason)
+
+        def note_diagnostic(self, event_code, message, status, origin, reason, **extra):
+            # All strings below are generated here or selected from configured profiles.
+            # Never include exception text, backend messages, bodies or header values.
+            try:
+                diagnostics(event_code, message,
+                    request_id=self.request_id, endpoint=endpoint(self.path), status=status,
+                    origin=origin, reason=reason,
+                    profile_id=getattr(self, 'profile_key', None),
+                    backend=getattr(self, 'backend_kind', None),
+                    elapsed_seconds=round(time.monotonic()-getattr(self, 'body_started', time.monotonic()), 3),
+                    route_wait_seconds=getattr(self, 'route_wait', None),
+                    body_bytes_declared=getattr(self, 'body_declared', None),
+                    body_bytes_received=getattr(self, 'body_received', None),
+                    provider=router.snapshot(), **extra)
+            except Exception:
+                pass  # Logging must never affect the response or release of admission.
 
         def authorized(self):
             if interface and not any(ipaddress.IPv4Address(self.client_address[0]) in subnet for subnet in allowed):
@@ -259,9 +284,17 @@ def make_server(key, profiles, active_profile, port=PORT, backend_port=BACKEND_P
                 self.error(404, "Use Chat Completions with this backend.", "unsupported_endpoint")
                 return
             try:
+                self.profile_key, self.backend_kind = profile_key, profile['engine']
                 admitted = time.monotonic()
                 with router.use(profile_key, catalog):
+                    self.route_wait = round(time.monotonic()-admitted, 3)
                     payload["model"] = profile["model"]
+                    if profile['engine'] == 'basalt':
+                        output_default = profile.get('default_max_output_tokens', DEFAULT_OUTPUT_TOKENS)
+                        if path == CHAT and not {'max_completion_tokens', 'max_tokens'} & payload.keys():
+                            payload['max_completion_tokens'] = output_default
+                        elif path == RESPONSES:
+                            payload.setdefault('max_output_tokens', output_default)
                     observer = None
                     if profile['engine'] == 'llamacpp' and path != COUNT_TOKENS:
                         try:
@@ -276,6 +309,9 @@ def make_server(key, profiles, active_profile, port=PORT, backend_port=BACKEND_P
             conn = http.client.HTTPConnection("127.0.0.1", backend_port, timeout=620)
             started = False
             status, failed = 502, False
+            shape = ResponseShape(path)
+            streaming = False
+            phase, failure_phase = 'upstream_request', None
             def observe(method, *args):
                 if observer is not None:
                     try:
@@ -283,40 +319,63 @@ def make_server(key, profiles, active_profile, port=PORT, backend_port=BACKEND_P
                     except Exception:
                         pass
             try:
-                headers = {"Content-Type": "application/json", "Authorization": bearer}
+                headers = {"Content-Type": "application/json", "Authorization": bearer,
+                           "X-Valet-Request-ID": self.request_id}
                 # Native backends implement Messages, including tools, images and thinking.
                 # Keep protocol hints intact; never forward client credentials or hop headers.
                 for name in ("anthropic-version", "anthropic-beta"):
                     if values := self.headers.get_all(name):
                         headers[name] = ",".join(values)
                 conn.request("POST", path, body=json.dumps(payload).encode("utf-8"), headers=headers)
+                phase = 'upstream_headers'
                 response = conn.getresponse()
                 status = response.status
                 content_type = response.getheader("Content-Type", "application/json")
                 if content_type.startswith("text/event-stream"):
+                    streaming = True
+                    if status >= 500:
+                        self.note_failure(status, 'backend', 'backend_http_'+str(status))
                     started = True
                     self.send_response(response.status)
                     self.send_header("Content-Type", content_type)
                     self.send_header("Cache-Control", "no-cache")
                     self.response_headers(response)
                     self.end_headers()
+                    phase = 'upstream_read'
                     for line in response:
+                        shape.wire_bytes += len(line)
+                        if line.startswith(b'data:') and line[5:].strip()==b'[DONE]':shape.terminal=True
                         if line.startswith(b"data:") and line.strip() != b"data: [DONE]":
                             try:
                                 event = json.loads(line[5:])
+                                try:shape.event(event)
+                                except Exception:pass
                                 observe('event', event)
                                 event = alias_response(event, key)
                                 line = b"data: " + json.dumps(event).encode("utf-8") + b"\n"
                             except ValueError:
-                                pass
+                                shape.parse_errors += 1
+                        phase = 'downstream_write'
                         self.wfile.write(line)
                         self.wfile.flush()
+                        phase = 'upstream_read'
                     return
+                phase = 'upstream_read'
                 data = response.read()
+                shape.wire_bytes = len(data)
+                if status >= 500:
+                    try:
+                        failure = json.loads(data) if len(data) <= 65536 else None
+                    except (ValueError, UnicodeError):
+                        failure = None
+                    self.note_failure(status, 'backend', error_reason(failure))
                 if content_type.startswith("application/json") and response.status < 400:
                     event = json.loads(data)
+                    try:shape.event(event,False)
+                    except Exception:pass
                     observe('event', event, False)
                     data = json.dumps(alias_response(event, key)).encode("utf-8")
+                phase = 'downstream_write'
                 started = True
                 self.send_response(response.status)
                 self.send_header("Content-Type", content_type)
@@ -326,10 +385,18 @@ def make_server(key, profiles, active_profile, port=PORT, backend_port=BACKEND_P
                 self.wfile.write(data)
             except (OSError, http.client.HTTPException, ValueError):
                 failed = True
+                failure_phase = phase
                 if not started:
                     self.error(502, "The Valet backend could not answer the request.", "backend_unavailable")
             finally:
                 conn.close()
+                if 200 <= status < 300 and path != COUNT_TOKENS and (started or not failed):
+                    try:
+                        reason = shape.anomaly(streaming,failure_phase)
+                        if reason:self.note_diagnostic('provider_response_anomaly','Inference response had an unusual output shape.',
+                            status,'proxy' if failure_phase=='downstream_write' else 'backend',reason,
+                            response_shape=shape.summary(),response_streamed=streaming,headers_sent=started,failure_phase=failure_phase)
+                    except Exception:pass
                 observe('finish', status, failed)
 
         def response_headers(self, response):

@@ -131,7 +131,7 @@ def terminate_verified(p,kind):
   if kind=='ninfer-server':
    owned=ai_ninfer.owned_process()
    if not owned or owned[0]!=p:raise RuntimeError('NInfer process identity changed; nothing stopped.')
-   if owned[1].get('backend') in ('delta','maya','dsv41'):
+   if owned[1].get('backend') in ('delta','maya','dsv41','basalt'):
     for descendant in reversed(p.children(recursive=True)):
      try:descendant.terminate()
      except psutil.NoSuchProcess:pass
@@ -257,7 +257,7 @@ def start_profile(key,report=lambda _:None,automatic_guard=None,automatic_cancel
      if cfg['engine']=='llamacpp':
       from ai_llamacpp import ready
       if not ready(cfg,fetch):raise ValueError('Still loading')
-     elif cfg['engine'] in ('delta','maya','dsv41'):
+     elif cfg['engine'] in ('delta','maya','dsv41','basalt'):
       ready=__import__('ai_'+cfg['engine']).ready
       if not ready(cfg,fetch):raise ValueError('Still loading')
      IDLE_SETTINGS.update(last_profile=key,demand_armed=False)
@@ -629,7 +629,7 @@ class LauncherUI:
   key=self.selected_profile()
   if key is None:return
   if PROFILES[key]['engine']!='strata':
-   messagebox.showinfo('NInfer profile', 'Edit this backend’s profile in Valet config.json, then reopen Valet.',parent=self.window)
+   messagebox.showinfo('Backend profile', 'Edit this backend’s profile in Valet config.json, then reopen Valet.',parent=self.window)
    return
   try:self.profile_editor=ProfileEditor(self.window,PROFILE_STORE,key,self.save_profile,native_window_style,initial_page=initial_page)
   except (OSError,ValueError,KeyError) as exc:messagebox.showerror('Profile unavailable',str(exc),parent=self.window)
