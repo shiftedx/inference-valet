@@ -1,0 +1,53 @@
+{
+  "state_dir": "C:/ValetFixture/state",
+  "on_demand": {
+    "enabled": true, "grace_seconds": 5, "poll_seconds": 1, "cooldown_seconds": 30,
+    "max_pending": 8, "request_timeout_seconds": 600, "load_timeout_seconds": 300,
+    "listen_host": "127.0.0.1", "lan_address": "192.0.2.10",
+    "max_vram_used_mib": 4096, "min_free_vram_mib": 20000, "min_ram_gib": 8, "min_commit_gib": 16
+  },
+  "activity": {"comfyui_url": "http://127.0.0.1:8188"},
+  "strata_api_key": "fixture-token",
+  "ninfer_profiles": {
+    "basalt-quality": {
+      "engine": "basalt", "label": "Basalt Quality", "exe": "C:/Engines/Basalt/bin/basalt.exe",
+      "artifact": "C:/Models/quality.basalt", "model": "quality", "context": 131072, "slots": 1, "auth": true,
+      "server_python": "C:/Python/python.exe", "server_site_packages": "C:/Engines/Basalt/site-packages",
+      "model_settings": {"gpu": "0", "reasoning-effort": "high", "temperature": 1.0, "top-p": 0.95},
+      "engine_settings": {"kv": "q8", "resident-budget-gib": 40, "prefill": 4096}
+    },
+    "basalt-agents": {
+      "engine": "basalt", "label": "Basalt Agents", "exe": "C:/Engines/Basalt/bin/basalt.exe",
+      "artifact": "C:/Models/quality.basalt", "model": "quality", "context": 65536, "slots": 2, "auth": true,
+      "server_python": "C:/Python/python.exe", "server_site_packages": "C:/Engines/Basalt/site-packages",
+      "model_settings": {"reasoning-budget-tokens": 16384, "top-k": 40, "min-p": 0.05},
+      "engine_settings": {"kv": "q8", "pool-workers": 8, "pool-affinity": "auto"},
+      "staged_prefill": true,
+      "token_budget": {"input_tokens": 49152, "output_tokens": 16376}
+    },
+    "basalt-vision": {
+      "engine": "basalt", "label": "Basalt Vision", "exe": "C:/Engines/Basalt/bin/basalt.exe",
+      "artifact": "C:/Models/vision.basalt", "model": "vision", "context": 32768, "slots": 1, "auth": true,
+      "server_python": "C:/Python/python.exe", "server_site_packages": "",
+      "model_settings": {"vision": "dynamic"},
+      "engine_settings": {"ple-io": "mmap", "vram-reserve-mib": 1024, "ram-reserve-mib": 2048}
+    },
+    "basalt-steered": {
+      "engine": "basalt", "label": "Basalt Steered", "exe": "C:/Engines/Basalt/bin/basalt.exe",
+      "artifact": "C:/Models/quality.basalt", "model": "quality-steered", "context": 98304, "slots": 1, "auth": true,
+      "server_python": "C:/Python/python.exe", "server_site_packages": "C:/Engines/Basalt/site-packages",
+      "model_settings": {"vision": "off"},
+      "engine_settings": {"control-vector-scaled": "C:/Models/cv.gguf:0.5", "control-vector-layer-range": "10,30", "cvec-mode": "add", "cvec-dir": "C:/Models/cvec", "spec": 3},
+      "token_budget": {"input_tokens": 65536, "output_tokens": 32760}
+    },
+    "basalt-fast": {
+      "engine": "basalt", "label": "Basalt Fast", "exe": "C:/Engines/Basalt/bin/basalt.exe",
+      "artifact": "C:/Models/fast.basalt", "model": "fast", "context": 262144, "slots": 2, "auth": true,
+      "server_python": "C:/Python/python.exe", "server_site_packages": "C:/Engines/Basalt/site-packages",
+      "model_settings": {}, "engine_settings": {"resident-experts": 64, "kv-resident": 131072},
+      "staged_prefill": false
+    }
+  },
+  "provider_lan": "192.0.2.10/24",
+  "provider_lan_clients": ["192.0.2.0/24"]
+}
