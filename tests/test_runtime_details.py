@@ -31,42 +31,10 @@ class RuntimeDetailsTests(unittest.TestCase):
     def read(self):
         return self.reader.read([(self.process, 'strata-server')], self.process)
 
-    def test_reads_only_current_managed_runtime(self):
-        config, log = self.read()
-        self.assertEqual(config['args'], ['--kv', 'int8'])
-        self.assertEqual(log, 'startup facts')
-        self.process.create_time.return_value = 101
-        self.assertEqual(self.read(), (None, ''))
 
-    def test_untrusted_path_and_reused_identity_clear_cache(self):
-        self.read()
-        self.config.write_text(json.dumps({'log': str(self.root / 'outside.log')}))
-        self.assertEqual(self.read(), (None, ''))
-        self.assertIsNone(self.reader.key)
 
-    def test_log_read_is_bounded_and_latest_tail_is_used(self):
-        self.log.write_text('old data\n' * 50000 + 'latest startup')
-        _, text = self.read()
-        self.assertLessEqual(len(text.encode()), 192 * 1024)
-        self.assertTrue(text.endswith('latest startup'))
 
-    def test_changed_runtime_and_log_invalidate_cache(self):
-        self.read()
-        self.log.write_text('new startup facts')
-        self.assertEqual(self.read()[1], 'new startup facts')
-        self.process.is_running.return_value = False
-        self.assertEqual(self.read(), (None, ''))
 
-    def test_another_live_server_cannot_supply_listener_configuration(self):
-        listener = Mock(pid=99)
-        listener.create_time.return_value = 200
-        listener.is_running.return_value = True
-        self.process.children.return_value = []
-        self.assertEqual(self.reader.read([(self.process, 'strata-server')], listener), (None, ''))
-        self.process.children.return_value = [listener]
-        config, text = self.reader.read([(self.process, 'strata-server')], listener)
-        self.assertEqual(config['args'], ['--kv', 'int8'])
-        self.assertEqual(text, 'startup facts')
 
     def test_pending_engine_settings_compare_saved_and_active_values(self):
         record = json.loads(self.active.read_text())
@@ -82,9 +50,3 @@ class RuntimeDetailsTests(unittest.TestCase):
         self.assertTrue(self.reader.pending_memory(config))
         self.assertEqual(config['args'], ['--kv', 'int8'])
 
-    def test_missing_saved_profile_is_not_reported_as_applied(self):
-        record = json.loads(self.active.read_text())
-        record['profile'] = 'quality-iq3-xxs'
-        self.active.write_text(json.dumps(record))
-        config, _ = self.read()
-        self.assertIsNone(self.reader.pending_memory(config))

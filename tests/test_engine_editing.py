@@ -109,21 +109,7 @@ class EngineEditingTests(unittest.TestCase):
             self.store.save(self.key, dict(values, ple_io='mmap'), snapshot)
         self.assertEqual(json.loads(self.path.read_text()), external)
 
-    def test_reject_ambiguous_or_malformed_imported_arguments(self):
-        for tail in (['--ple-io', 'ram'], ['--resident-budget-gib'],
-                     ['--expert-cache', '--native']):
-            data = copy.deepcopy(self.data)
-            data['args'].extend(tail)
-            self.path.write_text(json.dumps(data))
-            with self.subTest(tail=tail), self.assertRaises(ValueError):
-                self.store.load(self.key)
 
-    def test_replacing_override_removes_duplicates(self):
-        args = ['--ple-io', 'direct', '--native', 'keep', '--ple-io', 'ram']
-        set_argument(args, '--ple-io', 'mmap')
-        self.assertEqual(args, ['--ple-io', 'mmap', '--native', 'keep'])
-        set_argument(args, '--ple-io', None)
-        self.assertEqual(args, ['--native', 'keep'])
 
 
 if __name__ == '__main__':

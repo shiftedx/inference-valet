@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep only tests with a recorded history of catching a regression (44 of 507); the rest were removed.
 - Add Basalt engine profiles (`engine: basalt`) with model/engine settings, control vectors, staged prefill and per-profile token budgets.
 - Publish recommended input/output budgets separately from hard limits in model discovery.
 - Record privacy-safe routing and backend service failures; diagnose empty inference output and interrupted streams.

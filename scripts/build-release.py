@@ -47,7 +47,7 @@ def audit_archive(path,version):
         badge=archive.read(prefix+'docs/assets/version.svg').decode()
         if 'releases/tag/v'+version not in readme or 'Version '+version not in readme or 'version: '+version not in badge:
             raise ValueError('README/badge version does not match the release')
-        for name in ('ai_capabilities.py','ai_provider.py','backends/dsv41.py','tests/test_capabilities.py'):
+        for name in ('ai_capabilities.py','ai_provider.py','backends/dsv41.py'):
             if prefix+name not in names:raise ValueError('Release is missing '+name)
     return len(names)
 

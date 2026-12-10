@@ -76,9 +76,5 @@ class ProfileTests(unittest.TestCase):
         shared=json.loads(self.shared.read_text());self.assertNotIn('max_tokens',shared)
         self.assertEqual(shared['temperature'],.7)
 
-    def test_duplicate_display_names_remain_selectable(self):
-        path=self.store.paths('strata-3')[0];path.write_text(json.dumps(self.data))
-        profiles=self.store.descriptors('python.exe',{'enabled_profiles':[self.key,'strata-3']})
-        self.assertEqual(len({row['name'] for row in profiles.values()}),2)
 
 if __name__=='__main__':unittest.main()

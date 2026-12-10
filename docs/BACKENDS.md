@@ -71,8 +71,7 @@ Rules every backend keeps:
 3. Add a profile with `"engine": "<name>"` under `profiles` and reopen Valet.
 4. Check it without loading a model: `ai-launcher.py --list` shows the profile and
    `ai-launcher.py --diagnose` lists `backends` and any `backend_issues`.
-5. Add a test next to `tests/test_backend_contract.py`; `backends.base.check(backend)`
-   returns contract errors. Loading and inference are a separate live check.
+5. `backends.base.check(backend)` returns contract errors. Loading and inference are a separate live check.
 
 ## Basalt
 

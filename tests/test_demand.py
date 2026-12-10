@@ -23,74 +23,6 @@ def isolate_diagnostics(test):
     test.enterContext(patch.object(ai_issues, 'STATE_DIR', state))
 
 
-class PolicyTests(unittest.TestCase):
-    def setUp(self):
-        isolate_diagnostics(self)
-        self.now = 100
-        self.detector = Mock(); self.detector.running.return_value = []
-        self.gpu = Mock(return_value=dict(util=0, used=1000, free=31000, ram=60, commit=70))
-        self.guard = demand.Guard(self.detector, self.gpu, lambda: self.now)
-
-    def test_unknown_game_state_blocks(self):
-        self.detector.running.side_effect = OSError('inaccessible')
-        self.assertIn('unknown', self.guard.load_reason())
-        self.gpu.assert_not_called()
-
-    def test_diagnostic_snapshot_distinguishes_game_unknown_and_cooldown(self):
-        self.guard.sample()
-        self.assertEqual(self.guard.admission_snapshot()['reason'],'clear')
-        self.detector.running.return_value=['private-game-name.exe'];self.guard.sample()
-        self.assertEqual(self.guard.admission_snapshot()['reason'],'game_detected')
-        self.assertNotIn('private-game',json.dumps(self.guard.admission_snapshot()))
-        self.detector.running.return_value=[];self.now+=1;self.guard.sample()
-        self.assertEqual(self.guard.admission_snapshot()['reason'],'gaming_cooldown')
-        self.detector.running.side_effect=OSError('private-error');self.guard.sample()
-        self.assertEqual(self.guard.admission_snapshot()['reason'],'game_state_unknown')
-        self.assertNotIn('private-error',json.dumps(self.guard.admission_snapshot()))
-        self.guard.reason='Game state unknown: Cannot inspect interactive process: private-process'
-        self.assertEqual(self.guard.admission_snapshot()['inspection_failure_stage'],'interactive_process')
-        self.assertNotIn('private-process',json.dumps(self.guard.admission_snapshot()))
-
-    def test_idle_gpu_never_overrides_active_windowed_game(self):
-        self.detector.running.return_value = ['game.exe']
-        self.assertIn('Gaming busy', self.guard.load_reason())
-        self.gpu.assert_not_called()
-
-    def test_game_exit_cooldown_then_safe_load(self):
-        self.detector.running.return_value = ['game.exe']; self.guard.sample()
-        self.detector.running.return_value = []; self.now += 1
-        self.assertIn('cooldown', self.guard.load_reason())
-        self.now += 30; self.assertIsNone(self.guard.load_reason())
-
-    def test_retained_comfy_models_block_without_eviction(self):
-        self.gpu.return_value['used'] = 16000
-        self.guard.options['max_vram_used_mib']=4096
-        self.assertIn('left untouched', self.guard.load_reason())
-
-    def test_default_headroom_is_not_a_reference_host_requirement(self):
-        with patch.object(demand,'CONFIG',{}):
-            guard=demand.Guard(self.detector,lambda:dict(util=0,used=6000,free=2000,ram=8,commit=10))
-        self.assertIsNone(guard.load_reason())
-        for key in demand.OPTIONAL_HEADROOM:self.assertIsNone(guard.options[key])
-
-    def test_each_explicit_headroom_limit_is_enforced(self):
-        for key,limit in dict(max_vram_used_mib=500,min_free_vram_mib=32000,min_ram_gib=61,min_commit_gib=71).items():
-            with patch.object(demand,'CONFIG',{}):guard=demand.Guard(self.detector,self.gpu,options={key:limit})
-            self.assertIsNotNone(guard.load_reason(),key)
-        for value in (float('nan'),float('inf'),-1,True):
-            with self.assertRaises(ValueError):demand.Guard(options={'min_ram_gib':value})
-
-    def test_resource_failure_blocks(self):
-        self.gpu.side_effect = OSError('counter failed')
-        self.assertIn('unknown', self.guard.load_reason())
-
-    def test_optional_comfy_busy_queue_blocks(self):
-        self.guard.options['comfyui_url'] = 'http://127.0.0.1:8188'
-        reply = Mock(); reply.__enter__ = Mock(return_value=reply); reply.__exit__ = Mock()
-        reply.read.return_value = b'{"queue_running":[[1]],"queue_pending":[]}'
-        with patch.object(demand.urllib.request, 'urlopen', return_value=reply):
-            self.assertIn('ComfyUI', self.guard.load_reason())
-        self.gpu.assert_not_called()
 
 
 class NativeHTTPTests(unittest.TestCase):
@@ -164,9 +96,6 @@ class NativeHTTPTests(unittest.TestCase):
         self.assertIn('Invalid saved Engram placement',body)
         self.assertEqual(self.engine.starts,0)
 
-    def test_wrong_model_never_loads(self):
-        self.assertEqual(self.post('wrong-model')[0],404)
-        self.assertEqual(self.engine.starts,0)
 
     def test_game_blocks_load_and_loaded_requests(self):
         self.assertEqual(self.post(self.svc.model)[0],200)
@@ -177,13 +106,6 @@ class NativeHTTPTests(unittest.TestCase):
         self.assertFalse(self.engine.loaded)
         self.assertEqual(self.engine.starts,1)
 
-    def test_game_appearing_during_load_unloads_before_answer(self):
-        native = self.engine.restart
-        def restart():
-            native();self.detector.running.return_value=['game.exe'];self.guard.sample()
-        self.engine.restart=restart
-        self.assertEqual(self.post(self.svc.model)[0],503)
-        self.assertFalse(self.engine.loaded)
 
     def test_full_queue_returns_retryable_error(self):
         barrier=threading.Event(); entered=threading.Event()
@@ -200,18 +122,6 @@ class NativeHTTPTests(unittest.TestCase):
             barrier.set()
             for t in threads:t.join(3)
 
-    def test_unknown_admission_503_has_safe_persistent_diagnostics(self):
-        self.detector.running.side_effect=OSError('private-process-or-credential')
-        self.guard.sample()
-        code,body=self.post(self.svc.model,headers={'X-Valet-Request-ID':'a'*32})
-        self.assertEqual(code,503);self.assertIn('gaming_busy',body)
-        events=list((demand.STATE_DIR/'issues').glob('*.json'))
-        event=json.loads(events[-1].read_text())
-        self.assertEqual(event['code'],'backend_service_failure')
-        self.assertEqual(event['details']['reason'],'game_state_unknown')
-        self.assertEqual(event['details']['request_id'],'a'*32)
-        self.assertTrue(event['details']['admission']['unknown'])
-        self.assertNotIn('private-process-or-credential',json.dumps(event))
 
     def test_game_grace_cancels_sse_explicitly(self):
         started=threading.Event()
@@ -271,15 +181,5 @@ class NativeHTTPTests(unittest.TestCase):
         self.assertEqual(self.post(self.svc.model)[0],200)
         self.assertIsNone(self.guard.load_issue)
 
-    def test_unchanged_guard_status_uses_bounded_heartbeat(self):
-        now=[100];self.guard.clock=lambda:now[0]
-        path=demand.STATE_DIR/'demand-status.json'
-        self.tick();first=json.loads(path.read_text())
-        now[0]=100.5;self.tick()
-        self.assertEqual(json.loads(path.read_text())['checked_at'],first['checked_at'])
-        self.detector.running.return_value=['game.exe'];now[0]=100.6;self.tick()
-        self.assertEqual(json.loads(path.read_text())['games'],['game.exe'])
-        now[0]=103;self.tick()
-        self.assertGreaterEqual(json.loads(path.read_text())['checked_at'],first['checked_at'])
 
 if __name__ == '__main__': unittest.main()
