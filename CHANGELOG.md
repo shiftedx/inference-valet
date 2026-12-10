@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Basalt 0.7+: write `max-running` for a profile's slots instead of `parallel`/`slot-full-context`, which 0.7 removed; 0.5.x keeps the old keys.
 - Keep only tests with a recorded history of catching a regression (44 of 507), plus safety tests for process ownership and stop, authentication and request limits, game priority, install/uninstall, the backend contract and live-config compatibility.
 - Add Basalt engine profiles (`engine: basalt`) with model/engine settings, control vectors, staged prefill and per-profile token budgets.
 - Publish recommended input/output budgets separately from hard limits in model discovery.

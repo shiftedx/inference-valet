@@ -8,6 +8,7 @@ Profile entry (config.json ``profiles``)::
      "model_settings": {...}, "engine_settings": {...},
      "staged_prefill": false, "token_budget": {"input_tokens": N, "output_tokens": N}}
 """
+import functools
 import json
 from pathlib import Path
 import urllib.error
@@ -163,15 +164,27 @@ def server_script(profile):
     return profile["exe"].parent.parent / "serve" / "server.py"
 
 
+@functools.lru_cache(maxsize=None)
+def pooled_slots(exe):
+    """Basalt 0.7+ makes slots from its KV pool, capped by "max-running"; 0.5.x took "parallel" and
+    "slot-full-context", which 0.7 passes to the engine as flags it refuses."""
+    try:
+        source = (Path(exe).parent.parent / "serve" / "config.py").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return '"max-running"' in source
+
+
 def config(profile):
     options = profile["basalt"]
+    slots = ({"max-running": profile["slots"]} if pooled_slots(str(profile["exe"]))
+             else {"parallel": profile["slots"], "slot-full-context": True})
     return {
         "version": 2,
         "models": [{
             **options["model_settings"],
             "alias": profile["model"], "model": str(profile["artifact"]),
-            "max-context": profile["context"], "parallel": profile["slots"],
-            "slot-full-context": True, "fit-max-tokens": False,
+            "max-context": profile["context"], **slots, "fit-max-tokens": False,
         }],
         "engine": options["engine_settings"],
         "server": {"host": HOST, "port": PORT, "image-remote-only": True},
